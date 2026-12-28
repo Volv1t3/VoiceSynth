@@ -12,12 +12,13 @@ class Client:
         if "://" not in url:
             url = "http://" + url
         self.url, self.token = url.rstrip("/"), token
+        self.timeout = 1800  # cloning and first model loads are slow
 
     def _send(self, method, path, data=None, kind="application/json"):
         request = urllib.request.Request(self.url + path, data=data, method=method,
                                          headers={"Authorization": f"Bearer {self.token}", "Content-Type": kind})
         try:
-            with urllib.request.urlopen(request, timeout=1800) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             try:

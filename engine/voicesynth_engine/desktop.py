@@ -146,6 +146,16 @@ class Launcher:
             settings.save(libraries=roots if folder in roots else roots + [folder])
         return self.state()
 
+    def add_game_voices(self) -> dict:
+        """Add the installed game's voice archives, which are read without extracting them."""
+        game = lips.tools()["game"]
+        found = sorted(str(p) for p in Path(game, "Data").glob("*.ba2") if "voices" in p.name.lower()) if game else []
+        if not found:
+            return {**self.state(), "error": "No voice archives were found. Choose the Fallout 4 folder first."}
+        roots = settings.load()["libraries"]
+        settings.save(libraries=roots + [f for f in found if f not in roots])
+        return self.state()
+
     def remove_library(self, folder: str) -> dict:
         settings.save(libraries=[r for r in settings.load()["libraries"] if r != folder])
         return self.state()

@@ -60,3 +60,21 @@ def test_creation_kit_lips_come_back_next_to_the_wavs(tmp_path):
     audio.sf.write(wav, [0.0] * 100, 48000, subtype="PCM_24")
     with pytest.raises(ValueError, match="44.1"):
         gamefiles.creation_kit_lips([wav], game, "My.esp", "Guard", run=kit)
+
+
+def test_lipgenerator_makes_the_same_files(tmp_path):
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(b"wav")
+
+    def tool(command, **_):
+        if command[0] == "LipGenerator.exe":
+            assert command[1:] == [str(wav.resolve()), "Hi."]
+            Path(command[1]).with_suffix(".lip").write_bytes(b"L" * 40)
+        else:
+            Path(command[2]).write_bytes(b"RIFF")
+        return SimpleNamespace(returncode=0, stdout="")
+
+    made = gamefiles.generate(wav, "Hi.", Path("LipGenerator.exe"), Path("xWMAEncode.exe"), run=tool)
+    assert [p.suffix for p in made] == [".lip", ".xwm", ".fuz"]
+    with pytest.raises(ValueError, match="no .lip"):
+        gamefiles.generate(wav, "Hi.", Path("x"), None, run=lambda c, **_: SimpleNamespace(returncode=1, stdout=""))

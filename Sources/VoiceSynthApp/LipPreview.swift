@@ -12,7 +12,10 @@ struct LipPreview: View {
     private var verdict: String {
         guard inspection.lip != nil else { return inspection.lipError }
         guard let lag = inspection.offsetMs, let match = inspection.match else { return "Lip data read." }
-        return "Mouth lags the voice by \(lag) ms (match \(match.formatted(.number.precision(.fractionLength(2))))). Orange is mouth movement."
+        let score = match.formatted(.number.precision(.fractionLength(2)))
+        // Below 0.3 loudness and mouth hardly agree anywhere, so a lag figure would mean nothing.
+        if match < 0.3 { return "Too weak a match (\(score)) to measure timing: judge it by eye. Orange is mouth movement." }
+        return "Mouth \(lag < 0 ? "leads" : "lags") the voice by \(abs(lag)) ms (match \(score)). Orange is mouth movement."
     }
 
     var body: some View {
@@ -24,6 +27,17 @@ struct LipPreview: View {
                 Spacer()
                 Text("\(inspection.duration, format: .number.precision(.fractionLength(1))) s").foregroundStyle(.secondary)
             }
+            if let mouth = inspection.lip?.mouth, let lip = inspection.lip {
+                TimelineView(.animation(paused: !playing)) { _ in
+                    Canvas { context, size in
+                        let frame = Int(((playing ? player.time : 0) - lip.start) * Double(lip.fps))
+                        drawMouth(context, size, mouth.indices.contains(frame) ? mouth[frame] : [0, 0])
+                    }
+                }
+                .frame(width: 160, height: 110)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel("Mouth movement")
+            }
             TimelineView(.animation(paused: !playing)) { _ in
                 Canvas { context, size in draw(context, size) }
             }
@@ -32,6 +46,34 @@ struct LipPreview: View {
             Text(verdict).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
         .card()
+    }
+
+    /// Lips that open, spread and pucker as the .lip says.
+    private func drawMouth(_ context: GraphicsContext, _ size: CGSize, _ pose: [Double]) {
+        guard pose.count == 2 else { return }
+        let (open, wide) = (CGFloat(pose[0]), CGFloat(pose[1]))
+        let x = size.width / 2, y = size.height / 2
+        let half = size.width * (0.26 + 0.1 * wide), gap = size.height * 0.36 * open
+        let lipSize = size.height * (0.08 + 0.05 * max(0, -wide))
+        func shape(_ up: CGFloat, _ down: CGFloat) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: x - half, y: y))
+            path.addCurve(to: CGPoint(x: x + half, y: y), control1: CGPoint(x: x - half / 2, y: y - up),
+                          control2: CGPoint(x: x + half / 2, y: y - up))
+            path.addCurve(to: CGPoint(x: x - half, y: y), control1: CGPoint(x: x + half / 2, y: y + down),
+                          control2: CGPoint(x: x - half / 2, y: y + down))
+            path.closeSubpath()
+            return path
+        }
+        context.fill(shape(gap + lipSize * 1.3, gap + lipSize * 1.5), with: .color(Color(red: 0.75, green: 0.38, blue: 0.35)))
+        let inside = shape(gap, gap)
+        context.fill(inside, with: .color(Color(red: 0.16, green: 0.06, blue: 0.07)))
+        if gap > size.height * 0.04 {
+            var clipped = context
+            clipped.clip(to: inside)
+            clipped.fill(Path(CGRect(x: x - half, y: y - gap, width: half * 2, height: gap * 0.4)),
+                         with: .color(Color(red: 0.93, green: 0.9, blue: 0.85)))
+        }
     }
 
     private func draw(_ context: GraphicsContext, _ size: CGSize) {

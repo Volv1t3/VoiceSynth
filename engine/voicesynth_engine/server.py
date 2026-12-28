@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import shutil
@@ -35,6 +36,12 @@ class Refused(Exception):
         self.status = status
 
 
+class Listener(ThreadingHTTPServer):
+    # On Windows, "reuse address" lets a second program take a port that is already being
+    # served, so a second VoiceSynth would start without error and never be reached.
+    allow_reuse_address = os.name != "nt"
+
+
 class Server:
     def __init__(self, service, port: int = 8765, network: bool = False):
         self.service, self.network = service, network
@@ -42,7 +49,7 @@ class Server:
         if len(self.token) < 20:
             self.token = secrets.token_urlsafe(24)
             settings.save(server_token=self.token)
-        self.httpd = ThreadingHTTPServer(("0.0.0.0" if network else "127.0.0.1", port), Handler)
+        self.httpd = Listener(("0.0.0.0" if network else "127.0.0.1", port), Handler)
         self.httpd.daemon_threads = True
         self.httpd.app = self
         self.port = self.httpd.server_address[1]
@@ -120,6 +127,16 @@ def register_lip_server(body: dict) -> dict:
     Client(url, token).call("GET", "/api/health")
     settings.save(lip_server=url, lip_token=token)
     return {"lip_server": url}
+
+
+def fetched(mac: Client, file_id: str) -> str:
+    """Bring a file the Mac made to this computer, so our page can play it."""
+    if not FILE_ID.match(file_id or ""):
+        raise Refused(502, "The Mac sent a file name that isn't one of ours.")
+    target = web_dir("outputs") / file_id
+    if not target.is_file():
+        mac.download(file_id, target)
+    return file_id
 
 
 def describe_voice(profile: dict) -> dict:
@@ -213,11 +230,60 @@ class Handler(BaseHTTPRequestHandler):
         if method != "GET" and origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
             raise Refused(403, "Cross-site request refused.")
 
+    def _mac(self):
+        """The Mac to hand voice work to: only for our own window, on a computer that can't clone."""
+        s = settings.load()
+        if (self.client_address[0] != "127.0.0.1" or not s["remote_url"] or not s["remote_token"]
+                or self.server.app.service.run("health", {})["voxcpm"]):
+            return None
+        return Client(s["remote_url"], s["remote_token"])
+
+    def _forward(self, mac, method, path):
+        """Voices and speech from the Mac, using clips that are on this computer."""
+        if (method, path) == ("GET", "/api/voices"):
+            found = mac.call("GET", "/api/voices")
+            for profile in found["profiles"]:
+                fetched(mac, profile["reference"])
+            return found
+        if (method, path) == ("POST", "/api/voices"):
+            body = self._json()
+            clips = [{"upload": mac.upload(file_of(c))} for c in body["clips"]]
+            made = mac.call("POST", "/api/voices", {**body, "clips": clips})
+            fetched(mac, made["reference"])
+            return made
+        if (method, path) == ("POST", "/api/generate"):
+            made = mac.call("POST", "/api/generate", self._json())
+            fetched(mac, made["file"])
+            return made
+        match = re.match(r"^/api/voices/([a-z0-9-]+)(/bake)?$", path)
+        if match and method == "POST" and match[2]:
+            made = mac.call("POST", path, {})
+            fetched(mac, made["reference"])
+            return made
+        if match and method == "DELETE" and not match[2]:
+            return mac.call("DELETE", path)
+        return None
+
     def _route(self, method, path, query):
         service = self.server.app.service
         route = (method, path)
         if route == ("GET", "/api/health"):
-            return {**service.run("health", {}), "lip_tools": {k: bool(v) for k, v in lips.tools().items()}}
+            health = {**service.run("health", {}), "lip_tools": {k: bool(v) for k, v in lips.tools().items()}}
+            mac = self._mac()
+            if mac:
+                mac.timeout = 8
+                try:
+                    theirs = mac.call("GET", "/api/health")
+                    health.update({k: theirs[k] for k in ("caramel", "voxcpm", "whisper")}, mac=mac.url)
+                except (RuntimeError, ValueError, OSError) as error:
+                    health["mac_error"] = str(error)
+            return health
+        if path.startswith(("/api/voices", "/api/generate")):
+            mac = self._mac()
+            if mac:
+                made = self._forward(mac, method, path)
+                if made is not None:
+                    return made
         if route == ("POST", "/api/lip-server"):
             return register_lip_server(self._json())
         if route == ("GET", "/api/voices"):
@@ -255,6 +321,11 @@ class Handler(BaseHTTPRequestHandler):
             return library.search(library_root(query.get("library", 0)), query.get("q", ""),
                                   query.get("voice_type", ""), int(query.get("offset", 0)),
                                   int(query.get("limit", 100)), query.get("refresh") == "1")
+        if route == ("GET", "/api/library/voice"):
+            found = library.voice_clips(library_root(query.get("library", 0)), query.get("voice_type", ""))
+            for clip in found["clips"]:
+                clip.pop("file")  # remote callers name files by library and path only
+            return found
         if route == ("POST", "/api/inspect"):
             result = library.inspect(file_of(self._json()["file"]))
             return {**result, "audio": publish(result["audio"])}

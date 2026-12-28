@@ -54,6 +54,9 @@ class Service:
     def library_list(self, root, query="", voice_type="", offset=0, limit=100, refresh=False):
         return library.search(root, query, voice_type, offset, limit, refresh)
 
+    def library_voice(self, root, voice_type, seconds=60):
+        return library.voice_clips(root, voice_type, float(seconds))
+
     def library_audio(self, root, path):
         return {"path": str(library.preview(library.resolve(root, path)))}
 

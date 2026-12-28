@@ -10,10 +10,22 @@ public struct GamePage: Codable, Sendable {
     public var voiceTypes: [VoiceTypeCount]
     public var files: [GameFile]
 }
+/// The longest lines of one game voice, to clone it from.
+public struct GameVoiceClips: Codable, Sendable {
+    public struct Clip: Codable, Hashable, Sendable {
+        public var path, name, file: String
+        public var seconds: Double
+    }
+    public var voiceType: String
+    public var clips: [Clip]
+    public var seconds: Double
+}
 public struct LipAnimation: Codable, Sendable {
     public var fps: Int
     public var start: Double
     public var activity: [Double]
+    /// Per frame: how open the mouth is (0...1), and how wide (1) or rounded (-1).
+    public var mouth: [[Double]]?
 }
 /// A line's waveform and mouth movement.
 public struct Inspection: Codable, Sendable {
@@ -53,6 +65,7 @@ public struct ShareStatus: Codable, Sendable {
 
 private struct FolderParams: Encodable, Sendable { var folder: String }
 private struct ListParams: Encodable, Sendable { var root, query, voiceType: String; var offset, limit: Int; var refresh: Bool }
+private struct VoiceTypeParams: Encodable, Sendable { var root, voiceType: String }
 private struct FileParams: Encodable, Sendable { var root, path: String }
 private struct LipParams: Encodable, Sendable { var items: [LipItem]; var method, plugin, voiceType: String }
 private struct ChangeParams: Encodable, Sendable { var changes: [String: String] }
@@ -72,6 +85,10 @@ extension AppModel {
                           refresh: Bool = false) async -> GamePage? {
         await ask("library_list", ListParams(root: root, query: query, voiceType: voiceType, offset: offset,
                                              limit: 120, refresh: refresh))
+    }
+
+    public func gameVoiceClips(root: String, voiceType: String) async -> GameVoiceClips? {
+        await ask("library_voice", VoiceTypeParams(root: root, voiceType: voiceType))
     }
 
     public func inspect(path: String) async -> Inspection? { await ask("inspect_file", PathParams(path: path)) }

@@ -1,22 +1,37 @@
-"""Browse extracted game voice assets (.fuz, .xwm, .wav) without loading them."""
+"""Browse game voice assets (.fuz, .xwm, .wav) without loading them.
+
+A library is a folder of extracted files, or a .ba2 archive read in place.
+"""
 
 import hashlib
 import os
+import struct
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from . import audio, lip, paths
+from . import audio, ba2, lip, paths
 
 KINDS = (".fuz", ".xwm", ".wav")
 _index = {}  # root -> [(relative path with /, size)]
+_archives = {}  # .ba2 root -> its entries
+
+
+def is_archive(root) -> bool:
+    return str(root).lower().endswith(".ba2") and Path(root).is_file()
 
 
 def scan(root: str, refresh: bool = False) -> list:
     base = Path(root)
+    if is_archive(root):
+        if refresh or root not in _index:
+            _archives[root] = ba2.entries(root)
+            _index[root] = sorted((name, e[2]) for name, e in _archives[root].items()
+                                  if name.lower().endswith(KINDS))
+        return _index[root]
     if not base.is_dir():
-        raise ValueError(f"Not a folder: {root}")
+        raise ValueError(f"Not a folder or .ba2 archive: {root}")
     if refresh or root not in _index:
         found = []
         for folder, _, names in os.walk(base):
@@ -52,13 +67,78 @@ def search(root: str, query: str = "", voice_type: str = "", offset: int = 0, li
                       for rel, size, folder in page]}
 
 
+def _unpack(root: str, rel: str) -> Path:
+    """Copy one archive entry, and the .lip beside it, to a cache folder. Returns that folder."""
+    scan(root)
+    stamp = f"{Path(root).resolve()}|{Path(root).stat().st_mtime_ns}"
+    base = (paths.DATA_DIR / "ba2" / hashlib.sha1(stamp.encode()).hexdigest()[:20]).resolve()
+    for name in (rel, rel.rsplit(".", 1)[0] + ".lip"):
+        entry = _archives[root].get(name)
+        out = (base / name).resolve()
+        if entry and base in out.parents and not out.exists():
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(ba2.read(root, entry))
+    return base
+
+
 def resolve(root: str, rel: str) -> Path:
     """A file inside `root`; anything that escapes it is refused."""
-    base = Path(root).resolve()
+    base = _unpack(root, rel) if is_archive(root) else Path(root).resolve()
     path = (base / rel).resolve()
     if base not in path.parents or path.suffix.lower() not in KINDS or not path.is_file():
         raise ValueError(f"No such voice file: {rel}")
     return path
+
+
+def seconds(path) -> float:
+    """A clip's length, read from its header without decoding it."""
+    path = Path(path)
+    if path.suffix.lower() == ".wav":
+        return sf.info(str(path)).duration
+    data = path.read_bytes()
+    if path.suffix.lower() == ".fuz":
+        data = audio.unpack_fuz(data)
+    chunks, at = {}, 12
+    while at + 8 <= len(data):
+        name, size = data[at: at + 4], int.from_bytes(data[at + 4: at + 8], "little")
+        chunks[name] = data[at + 8: at + 8 + size]
+        at += 8 + size + size % 2
+    if len(chunks.get(b"fmt ", b"")) < 16 or b"data" not in chunks:
+        raise ValueError(f"Unreadable audio header: {path.name}")
+    _, channels, rate, per_second = struct.unpack_from("<HHII", chunks[b"fmt "])
+    if len(chunks.get(b"dpds", b"")) >= 4:  # xWMA: total decoded bytes of 16-bit audio
+        return int.from_bytes(chunks[b"dpds"][-4:], "little") / max(1, 2 * channels * rate)
+    return len(chunks[b"data"]) / max(1, per_second)
+
+
+def voice_clips(root: str, voice_type: str, target: float = 60.0, limit: int = 40) -> dict:
+    """The longest lines of one game voice: enough material to clone it from.
+
+    Game lines are short, so a voice is built from many. Cloning then picks the best
+    phrases out of these.
+    """
+    lines = {}
+    for rel, size in scan(root):
+        parts = rel.split("/")
+        if (parts[-2] if len(parts) > 1 else "") == voice_type:
+            lines.setdefault(rel.rsplit(".", 1)[0].lower(), (size, rel))  # one copy of each line
+    found = []
+    # Size stands in for length, to avoid opening tens of thousands of files.
+    for _, rel in sorted(lines.values(), reverse=True)[: limit * 3]:
+        try:
+            path = resolve(root, rel)
+            found.append((seconds(path), rel, str(path)))
+        except (ValueError, OSError, RuntimeError):
+            continue  # one damaged file shouldn't hide the voice
+    clips, total = [], 0.0
+    for length, rel, file in sorted(found, reverse=True):
+        if total >= target or len(clips) >= limit:
+            break
+        clips.append({"path": rel, "name": rel.rsplit("/", 1)[-1], "file": file, "seconds": round(length, 2)})
+        total += length
+    if not clips:
+        raise ValueError(f"No readable clips for the voice {voice_type!r}.")
+    return {"voice_type": voice_type, "clips": clips, "seconds": round(total, 1)}
 
 
 def preview(path) -> Path:

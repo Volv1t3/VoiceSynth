@@ -130,9 +130,20 @@ struct VoicesView: View {
     }
 }
 
+/// Clips chosen somewhere else, on their way to the New Voice sheet.
+struct CloneRequest: Identifiable {
+    let id = UUID()
+    var files: [URL]
+    var name = ""
+    var source = ""
+}
+
 struct NewVoiceSheet: View {
     /// Files already chosen elsewhere, such as in the game audio library.
     var files: [URL] = []
+    var suggestedName = ""
+    var suggestedSource = ""
+    @ViewState private var browsing = false
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
@@ -163,6 +174,7 @@ struct NewVoiceSheet: View {
             clipList
             HStack {
                 Button("Add Clips\u{2026}") { choose() }
+                Button("Game Voices\u{2026}") { browsing = true }
                 Text("\(speech, format: .number.precision(.fractionLength(0))) s of speech. \(advice)")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -175,7 +187,21 @@ struct NewVoiceSheet: View {
         }
         .padding(20)
         .frame(width: 680, height: 520)
-        .onAppear { add(files) }
+        .onAppear {
+            if name.isEmpty { name = suggestedName }
+            if source.isEmpty { source = suggestedSource }
+            add(files)
+        }
+        .sheet(isPresented: $browsing) {
+            GameVoicePicker { urls, voiceName, voiceSource in
+                // One voice at a time: picking another replaces the clips of the last.
+                reports = []
+                excluded = []
+                name = voiceName
+                source = voiceSource
+                add(urls)
+            }
+        }
         .onDisappear { player.stop() }
     }
 
@@ -246,6 +272,81 @@ struct NewVoiceSheet: View {
         working = true
         Task {
             if await model.createVoice(name: name, clips: included.map(\.path), source: source) != nil { dismiss() }
+            working = false
+        }
+    }
+}
+
+/// Every voice in the game libraries. Choosing one hands back its longest lines.
+struct GameVoicePicker: View {
+    let choose: ([URL], String, String) -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var libraries: [String] = []
+    @ViewState private var root = ""
+    @ViewState private var filter = ""
+    @ViewState private var voices: [VoiceTypeCount] = []
+    @ViewState private var selected: String?
+    @ViewState private var working = false
+
+    private var shown: [VoiceTypeCount] {
+        filter.isEmpty ? voices : voices.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Game Voices").font(.title2.bold())
+            if libraries.isEmpty && !working {
+                ContentUnavailableView("No game audio yet", systemImage: "square.grid.2x2",
+                                       description: Text("Add a folder on the Game Audio screen first."))
+            } else {
+                Picker("Library", selection: $root) {
+                    ForEach(libraries, id: \.self) { Text(($0 as NSString).lastPathComponent).tag($0) }
+                }
+                TextField("Filter voices, e.g. preston", text: $filter).textFieldStyle(.roundedBorder)
+                List(shown, id: \.name, selection: $selected) { voice in
+                    HStack {
+                        Text(voice.name.isEmpty ? "(top folder)" : voice.name)
+                        Spacer()
+                        Text("\(voice.count) lines").foregroundStyle(.secondary)
+                    }
+                    .tag(voice.name)
+                }
+            }
+            HStack {
+                Text("Its longest lines are picked for you.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if working { ProgressView().controlSize(.small) }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Use Voice") { use() }.keyboardShortcut(.defaultAction).disabled(selected == nil || working)
+            }
+        }
+        .padding(20)
+        .frame(width: 460, height: 520)
+        .task {
+            working = true
+            libraries = (await model.toolSettings())?.libraries ?? []
+            root = libraries.first ?? ""
+            working = false
+        }
+        .task(id: root) {
+            guard !root.isEmpty else { return }
+            working = true
+            selected = nil
+            voices = (await model.gameFiles(root: root))?.voiceTypes ?? []
+            working = false
+        }
+    }
+
+    private func use() {
+        guard let voiceType = selected else { return }
+        working = true
+        Task {
+            if let voice = await model.gameVoiceClips(root: root, voiceType: voiceType) {
+                choose(voice.clips.map { URL(fileURLWithPath: $0.file) }, voiceType,
+                       "Game voice \(voiceType) from \((root as NSString).lastPathComponent)")
+                dismiss()
+            }
             working = false
         }
     }

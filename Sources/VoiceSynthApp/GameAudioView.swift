@@ -15,7 +15,7 @@ struct GameAudioView: View {
     @ViewState private var picked: Set<String> = []
     @ViewState private var opened: (title: String, inspection: Inspection)?
     @ViewState private var loading = false
-    @ViewState private var cloning = false
+    @ViewState private var cloning: CloneRequest?
 
     private struct Search: Equatable { var root, query, voiceType: String; var offset: Int }
 
@@ -49,7 +49,9 @@ struct GameAudioView: View {
             try? await Task.sleep(nanoseconds: 250_000_000) // wait for typing to stop
             if !Task.isCancelled { await load() }
         }
-        .sheet(isPresented: $cloning) { NewVoiceSheet(files: picked.sorted().map { URL(fileURLWithPath: $0) }) }
+        .sheet(item: $cloning) { request in
+            NewVoiceSheet(files: request.files, suggestedName: request.name, suggestedSource: request.source)
+        }
     }
 
     private var filters: some View {
@@ -104,7 +106,12 @@ struct GameAudioView: View {
             .help(file.path)
         }
         .card()
-        .contextMenu { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: full)]) } }
+        .contextMenu {
+            Button("Clone the Voice \(file.voiceType.isEmpty ? "(top folder)" : file.voiceType)\u{2026}") { cloneVoice(file.voiceType) }
+            Button("Send This Clip to Voice Cloning\u{2026}") { cloning = CloneRequest(files: [URL(fileURLWithPath: full)]) }
+            Divider()
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: full)]) }
+        }
     }
 
     private var footer: some View {
@@ -114,7 +121,10 @@ struct GameAudioView: View {
             if let page { Text("\(page.total) matching of \(page.indexed) files").font(.caption).foregroundStyle(.secondary) }
             Spacer()
             if !picked.isEmpty { Button("Clear") { picked = [] } }
-            Button("Clone Voice From \(picked.count) Selected") { cloning = true }.disabled(picked.isEmpty)
+            Button("Clone Voice From \(picked.count) Selected") {
+                cloning = CloneRequest(files: picked.sorted().map { URL(fileURLWithPath: $0) })
+            }
+            .disabled(picked.isEmpty)
         }
     }
 
@@ -130,6 +140,14 @@ struct GameAudioView: View {
             guard let inspection = await model.inspect(path: full) else { return }
             opened = (file.path, inspection)
             player.play(inspection.audio)
+        }
+    }
+
+    private func cloneVoice(_ voiceType: String) {
+        Task {
+            guard let voice = await model.gameVoiceClips(root: root, voiceType: voiceType) else { return }
+            cloning = CloneRequest(files: voice.clips.map { URL(fileURLWithPath: $0.file) }, name: voiceType,
+                                   source: "Game voice \(voiceType) from \((root as NSString).lastPathComponent)")
         }
     }
 

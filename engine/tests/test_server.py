@@ -1,5 +1,6 @@
 import json
 import struct
+import zlib
 import threading
 import urllib.request
 
@@ -24,12 +25,28 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def lip_data(values, stride=60, targets=43):
-    """Frames of one curve, written the way the decoder expects."""
-    out = bytearray(struct.pack("<IIIHHiHH", 1, 240 * len(values) + 28, 1, len(values), 3, 0, targets, 0))
-    for v in values:
-        out += struct.pack("<f", v) + bytes([0, 4 * (stride - 1), 0])
+def pack(body):
+    """Zero runs packed as the game does: 00, then how many."""
+    out, at = bytearray(), 0
+    while at < len(body):
+        end = at
+        while end < len(body) and body[end] == 0:
+            end += 1
+        if end > at:
+            out += b"\0" + struct.pack("<H", end - at)
+            at = end
+        else:
+            out.append(body[at])
+            at += 1
     return bytes(out)
+
+
+def lip_data(values, columns=60, targets=43, first=0, flags=13):
+    """Frames with one mouth shape (channel 0) at the given weights."""
+    body = struct.pack("<IiI", len(values), first, targets)
+    for v in values:
+        body += struct.pack(f"<{columns}f", v, *[0.0] * (columns - 1))
+    return struct.pack("<III", 1, len(body), flags) + (pack(body) if flags & 1 else body)
 
 
 def game_library(home):
@@ -54,7 +71,47 @@ def test_library_search_and_lip_sync(home):
     with pytest.raises(ValueError):
         library.resolve(root, "../a.wav")
     with pytest.raises(ValueError, match="layout"):
-        lip.decode(lip_data([0.5], targets=7))
+        lip.decode(lip_data([0.5], columns=6, targets=7))
+
+
+def test_lip_weights_and_mouth_survive_packing():
+    values = [0.0, 0.5, 1.0, 0.0]
+    packed, plain = lip.decode(lip_data(values, first=-1)), lip.decode(lip_data(values, first=-1, flags=8))
+    assert packed == plain and packed["activity"] == values and packed["start"] == pytest.approx(-1 / 30)
+    assert packed["curves"][0]["name"] == "Aah" and packed["mouth"][2] == [0.7, 0.0]
+    robot = lip.decode(lip_data(values, columns=1, targets=1, flags=8))
+    assert robot["mouth"][1] == [0.5, 0.0]
+
+
+def test_the_other_fallout_4_format_is_named():
+    with pytest.raises(ValueError, match="TOM3"):
+        lip.decode(b"TOM3" + bytes(40))
+
+
+def ba2_bytes(files):
+    """A general-type archive with every other entry compressed."""
+    offset, records, data, names = 24 + 36 * len(files), b"", b"", b""
+    for i, (name, content) in enumerate(files.items()):
+        stored = zlib.compress(content) if i % 2 else content
+        records += struct.pack("<I4sIIQIII", 0, b"fuz", 0, 0, offset + len(data), len(stored) if i % 2 else 0,
+                               len(content), 0xBAADF00D)
+        data += stored
+        names += struct.pack("<H", len(name)) + name.encode()
+    return struct.pack("<4sI4sIQ", b"BTDX", 1, b"GNRL", len(files), offset + len(data)) + records + data + names
+
+
+def test_voices_are_read_from_a_ba2_archive(home):
+    archive = home / "Fallout4 - Voices.ba2"
+    archive.write_bytes(ba2_bytes({r"Sound\Voice\A.esm\Guard\1.xwm": b"RIFFone",
+                                   r"Sound\Voice\A.esm\Guard\1.lip": b"lips" * 50,
+                                   r"..\..\escape.fuz": b"no"}))
+    root = str(archive)
+    found = library.search(root, "guard")
+    assert [f["path"] for f in found["files"]] == ["Sound/Voice/A.esm/Guard/1.xwm"]
+    path = library.resolve(root, found["files"][0]["path"])
+    assert path.read_bytes() == b"RIFFone" and library.lip_bytes(path) == b"lips" * 50
+    with pytest.raises(ValueError):
+        library.resolve(root, "../../escape.fuz")
 
 
 def test_rest_api_needs_a_token_and_stays_inside_its_folders(home):
@@ -100,3 +157,45 @@ def test_cli_drives_a_shared_computer(home, capsys):
         assert len(json.loads(capsys.readouterr().out)["voices"]) == 2
     finally:
         server.stop()
+
+
+def test_a_game_voice_gets_its_longest_lines(home):
+    folder = home / "assets/voice/a.esm/guard"
+    folder.mkdir(parents=True)
+    for name, length in (("1", 1.0), ("2", 3.0), ("3", 2.0)):
+        sf.write(home / "a.wav", quiet(length), R)
+        (folder / f"{name}.fuz").write_bytes(pack_fuz(b"", (home / "a.wav").read_bytes()))
+    (folder / "4.xwm").write_bytes(b"damaged")
+    found = library.voice_clips(str(home / "assets"), "guard", target=4)
+    assert [c["name"] for c in found["clips"]] == ["2.fuz", "3.fuz"]
+    assert found["seconds"] == pytest.approx(5.0, abs=0.1)
+    with pytest.raises(ValueError, match="No readable"):
+        library.voice_clips(str(home / "assets"), "nobody")
+
+
+def test_a_pc_that_cannot_clone_hands_local_clips_to_the_mac(home, monkeypatch):
+    mac = Server(Service(demo=True), port=0)
+    mac.start()
+    pc_service = Service(demo=True)
+    monkeypatch.setattr(pc_service, "health", lambda: {"voxcpm": False, "caramel": False, "whisper": False})
+    monkeypatch.setattr(pc_service, "create_voice", lambda **_: pytest.fail("the PC must not clone"))
+    pc = Server(pc_service, port=0)
+    pc.start()
+    try:
+        folder = home / "assets/voice/a.esm/guard"
+        folder.mkdir(parents=True)
+        sf.write(home / "a.wav", np.concatenate([quiet(0.3), phrase(4.0), quiet(0.3)]), R)
+        (folder / "1.fuz").write_bytes(pack_fuz(b"", (home / "a.wav").read_bytes()))
+        settings.save(libraries=[str(home / "assets")], remote_url=f"127.0.0.1:{mac.port}", remote_token=mac.token)
+        client = Client(f"127.0.0.1:{pc.port}", pc.token)
+        assert client.call("GET", "/api/health")["mac"].endswith(str(mac.port))
+        picked = client.call("GET", "/api/library/voice", library=0, voice_type="guard")
+        assert "file" not in picked["clips"][0]
+        made = client.call("POST", "/api/voices", {"name": "Guard", "clips": [{"library": 0, "path": picked["clips"][0]["path"]}]})
+        assert [p["name"] for p in client.call("GET", "/api/voices")["profiles"]] == ["Guard"]
+        assert client.download(made["reference"], home / "ref.wav").stat().st_size > 1000
+        spoken = client.call("POST", "/api/generate", {"voice": f"voxcpm2:{made['id']}", "text": "Halt right there."})
+        assert client.download(spoken["file"], home / "line.wav").is_file()
+    finally:
+        pc.stop()
+        mac.stop()

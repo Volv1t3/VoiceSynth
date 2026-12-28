@@ -63,6 +63,25 @@ def find(explicit, game_folders, *relative) -> Path:
     return None
 
 
+LIPGEN = "Tools/LipGen/LipGenerator/"
+
+
+def generate(wav: Path, text: str, lipgenerator: Path, xwmaencode, run=subprocess.run) -> list:
+    """The same files as `finish`, made with the Creation Kit's own LipGenerator.exe."""
+    if not wav.is_file():
+        raise ValueError("the WAV file is missing")
+    if not text:
+        raise ValueError("there is no dialogue text, and lip sync needs it")
+    lip = wav.with_suffix(".lip")
+    lip.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:  # it leaves a tmp16khz.wav where it runs
+        result = run([str(lipgenerator), str(wav.resolve()), text], cwd=tmp, capture_output=True,
+                     text=True, timeout=300)
+    if not lip.is_file() or lip.stat().st_size < 28:
+        raise ValueError(f"LipGenerator made no .lip (exit {result.returncode}). {(result.stdout or '').strip()[-300:]}")
+    return [lip] + encode(wav, lip, xwmaencode, run)
+
+
 def finish(wav: Path, text: str, facefx: Path, fonix: Path, xwmaencode, run=subprocess.run) -> list:
     """Make the game files next to `wav`. Returns their paths."""
     if not wav.is_file():

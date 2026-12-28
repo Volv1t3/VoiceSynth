@@ -128,7 +128,7 @@ def parser():
     c.add_argument("--text", action="append", default=[], help="words in each file, in order")
     c.add_argument("--csv", type=Path, help="lines.csv (file,text) as written by Export All")
     c.add_argument("--out", type=Path, default=Path("lips"))
-    c.add_argument("--method", choices=("facefx", "creationkit"), default="facefx")
+    c.add_argument("--method", choices=("facefx", "lipgenerator", "creationkit"), default="facefx")
     c.add_argument("--plugin", default="")
     c.add_argument("--voice-type", default="")
     c = sub.add_parser("library", help="game asset folders on this computer")

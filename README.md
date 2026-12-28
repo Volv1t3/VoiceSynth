@@ -34,18 +34,23 @@ The app starts and stops its own server and manages its access token. To pair it
 the Mac's address and token once, then press **Use this PC for the Mac's lip files**. Allow it through
 Windows Firewall on private networks when asked.
 
-In the app, choose `FaceFXWrapper.exe` ([download](https://github.com/Nukem9/FaceFXWrapper)), and
-`FonixData.cdf`, `xWMAEncode.exe` and the game folder from your Fallout 4 and Creation Kit install.
-**Lip generation has not been run against the real tools yet.**
+In the app, choose the Fallout 4 folder. Lip files are made with the Creation Kit's `LipGenerator.exe`
+and `xWMAEncode.exe` found there; [FaceFXWrapper](https://github.com/Nukem9/FaceFXWrapper) also works.
+They have not been tried in the game.
+
+**Clone from game voices on Windows:** connect to the Mac once, then open **This PC**. Right-click a line in
+the Library, or choose a voice under **Voices**. The clips are uploaded to the Mac, which clones and speaks
+(Sharing on the Mac must be on).
 
 ## Game audio, sharing and automation
 
-**Game Audio** lists `.fuz`, `.xwm` and `.wav` files in folders of extracted assets, plays them with their
-mouth movement, and clones a voice from the ones you tick. **Sharing** turns on a web page and REST API.
+**Game Audio** lists `.fuz`, `.xwm` and `.wav` files in folders of extracted assets (and `.ba2` voice
+archives), plays them with their mouth movement, and clones a voice: right-click a line, or use **Game
+Voices** when making a new voice. **Sharing** turns on a web page and REST API.
 See [docs/API.md](docs/API.md) for the API and the `scripts/voicesynth` command line tool.
 
-The `.lip` reader follows [OpenFaceFX](https://github.com/OpenFaceFX/OpenFaceFX)'s reverse engineering (MIT).
-It shows when and how far the face moves, not which mouth shape, and has not been tried on real Fallout files.
+The `.lip` reader was checked against Fallout 4 and 76 files. Fallout 4's `TOM3` variant, used by some main
+characters, is not drawn.
 
 ## How it works
 

@@ -28,7 +28,9 @@ def tools() -> dict:
     found = {
         "facefx": gamefiles.find(s["facefx"] or None, [], "") if s["facefx"] else None,
         "fonix": gamefiles.find(s["fonix"] or None, games, "Data/Sound/Voice/Processing/FonixData.cdf"),
-        "xwmaencode": gamefiles.find(s["xwmaencode"] or None, games, "Tools/Audio/xWMAEncode.exe"),
+        "xwmaencode": gamefiles.find(s["xwmaencode"] or None, games, "Tools/Audio/xWMAEncode.exe",
+                                     gamefiles.LIPGEN + "xWMAEncode.exe"),
+        "lipgenerator": gamefiles.find(None, games, gamefiles.LIPGEN + "LipGenerator.exe"),
     }
     return {**{k: str(v or "") for k, v in found.items()},
             "game": next((g for g in games if (Path(g) / "Data").is_dir()), ""), "remote": s["lip_server"]}
@@ -81,15 +83,22 @@ def _local(jobs, method, plugin, voice_type) -> list:
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 results.append(_result(wav, str(error)))
         return results
-    if method != "facefx":
+    if method not in ("facefx", "lipgenerator"):
         raise ValueError(f"Unknown lip method: {method}")
-    if not found["facefx"] or not found["fonix"]:
-        raise ValueError("Lip files are made on Windows. Set FaceFXWrapper.exe and FonixData.cdf here, "
-                         "or set the address of a Windows PC running VoiceSynth.")
+    # "facefx" is the default everywhere, so without the wrapper it falls back to LipGenerator.
+    own = bool(found["lipgenerator"]) and (method == "lipgenerator" or not found["facefx"])
+    if method == "lipgenerator" and not own:
+        raise ValueError("LipGenerator.exe wasn't found. Set the Fallout 4 folder.")
+    if not own and not (found["facefx"] and found["fonix"]):
+        raise ValueError("Lip files are made on Windows. Install the Creation Kit (it has LipGenerator.exe) "
+                         "or set FaceFXWrapper.exe and FonixData.cdf, or use a Windows PC running VoiceSynth.")
     results = []
     for wav, text in jobs:
         try:
-            gamefiles.finish(wav, text, Path(found["facefx"]), Path(found["fonix"]), encoder)
+            if own:
+                gamefiles.generate(wav, text, Path(found["lipgenerator"]), encoder)
+            else:
+                gamefiles.finish(wav, text, Path(found["facefx"]), Path(found["fonix"]), encoder)
             results.append(_result(wav))
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             results.append(_result(wav, str(error)))

@@ -16,11 +16,12 @@ Run on the M4 Max (Command Line Tools only, no Xcode): app builds and opens; Swi
 cloning, VoxCPM2, Caramel baking and Whisper work with real weights (`scripts/voice-check.py`).
 NOT tested:
 - Anything on Windows: `start-windows.bat`, FaceFXWrapper, Creation Kit, xWMAEncode.
-- `.lip` decoding against real Fallout 4 / 76 files (only synthetic ones).
+- The `TOM3` face format (some Fallout 4 lines, mostly main characters): channels unknown, not drawn.
+- The Swift mouth preview in `LipPreview.swift` (written on Windows, never compiled).
 - Sharing across two machines (localhost only so far). Nobody has judged sound quality.
 
 ## Next steps
-1. Point Game Audio at real extracted assets; check `.lip` decoding and library speed.
+1. Build the Mac app and check the mouth preview.
 2. Run the Windows side on the PC.
 3. Listen to cloned voices made from game clips.
 
@@ -39,3 +40,8 @@ NOT tested:
   carries over, so make one voice per mood.
 - Constructing `CaramelEngine` caps MLX memory at 6 GB process-wide; `backends.py` restores the limit.
 - The worker's stdout is the protocol. Never print to it.
+- `.lip` = version, unpacked size, flags; flag 1 packs zero runs as `00` + uint16 count. Targets 0-15 are
+  the mouth shapes (table in `lip.py`, confirmed with `LipGenerator.exe`). Checked on real FO4/FO76 files.
+- `.ba2` voice archives are read in place (`ba2.py`). Lips can be made with the Creation Kit's
+  `Tools/LipGen/LipGenerator/LipGenerator.exe`, so FaceFXWrapper is optional.
+- Real game data on the Windows PC: `D:\Fallout76Extracted`, Fallout 4 on `E:\SteamLibrary`.

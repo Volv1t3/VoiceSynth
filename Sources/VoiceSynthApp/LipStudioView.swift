@@ -78,7 +78,7 @@ struct LipStudioView: View {
                 Button("Add Lines\u{2026}") { importLines() }.fixedSize()
                     .help("Read the lines.csv that Export All writes, with its audio and text")
                 Picker("Method", selection: $method) {
-                    Text("FaceFXWrapper (uses the text)").tag("facefx")
+                    Text("From the text (FaceFXWrapper or LipGenerator)").tag("facefx")
                     Text("Creation Kit (uses the plugin)").tag("creationkit")
                 }
                 .frame(maxWidth: 320)
