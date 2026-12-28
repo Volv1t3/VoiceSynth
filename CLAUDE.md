@@ -1,0 +1,41 @@
+# VoiceSynth: notes for the next session
+
+Goal: a SwiftUI desktop app to (1) generate expressive voice lines with Caramel-2 from a script with a rich
+toolbar, split into ~32-word generations with adjustable pauses, and (2) clone voices from clips, to replace flaky
+AI lines in a Fallout 4 mod. User's machine: M4 Max, 64 GB. See README.md for commands and behaviour.
+
+## Layout
+- `Sources/VoiceSynthCore`: no UI. `Script/` (markup, normalizer, planner, word error rate), `Engine/EngineClient`
+  (JSON lines to the Python worker), `Model/AppModel` (all state and actions).
+- `Sources/VoiceSynthApp`: SwiftUI views.
+- `engine/voicesynth_engine`: the worker. `backends.py` (models), `baker.py` (cloning into Caramel), `audio.py`, `store.py`.
+- User data: `~/Library/Application Support/VoiceSynth`.
+
+## Status
+Run on the M4 Max (Command Line Tools only, no Xcode): app builds and opens; Swift and Python tests pass;
+cloning, VoxCPM2, Caramel baking and Whisper work with real weights (`scripts/voice-check.py`).
+NOT tested:
+- Anything on Windows: `start-windows.bat`, FaceFXWrapper, Creation Kit, xWMAEncode.
+- `.lip` decoding against real Fallout 4 / 76 files (only synthetic ones).
+- Sharing across two machines (localhost only so far). Nobody has judged sound quality.
+
+## Next steps
+1. Point Game Audio at real extracted assets; check `.lip` decoding and library speed.
+2. Run the Windows side on the PC.
+3. Listen to cloned voices made from game clips.
+
+## Build notes
+- Use `@ViewState`, not `@State`: the SwiftUI macro plugin ships only with Xcode. Tests use Swift Testing.
+- All model calls run on `Service`'s single model thread (MLX streams are per thread).
+- Web/API: `server.py`, `web/index.html`; CLI: `cli.py`; game files: `library.py`, `lip.py`, `lips.py`, `gamefiles.py`.
+
+## Facts worth keeping
+- Caramel's built-in voices are saved attention caches (bk/bv/rk/rv) of VoxCPM2's reference prefix
+  `[103] audio [104]`. `tests/test_baker.py` proves baked caches equal VoxCPM2's cloning state, using tiny random
+  weights. Whether the distilled weights generalise to new speakers is unknown.
+- `[pause N]` is exact because it is silence between segments. `<p:N>` is only a hint, and only Caramel knows it.
+- Tone applies to a whole generation, so tone changes always split.
+- VoxCPM2 wants 5-30 s of clean reference; `audio.build_reference` picks the best phrases. The reference's mood
+  carries over, so make one voice per mood.
+- Constructing `CaramelEngine` caps MLX memory at 6 GB process-wide; `backends.py` restores the limit.
+- The worker's stdout is the protocol. Never print to it.

@@ -1,0 +1,303 @@
+"""The REST API and the browser interface. Off until someone turns it on.
+
+Listens on this computer only unless `network` is set. Every API call needs the access
+token. Plain HTTP: use it on a network you trust, or through a VPN or SSH tunnel.
+"""
+
+import argparse
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import shutil
+import socket
+import sys
+import threading
+import traceback
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import library, lips, paths, settings
+from .client import Client
+
+WEB = Path(__file__).resolve().parent / "web" / "index.html"
+MAX_BODY = 200 * 1024 * 1024
+FILE_ID = re.compile(r"^[0-9a-f]{32}\.[a-z0-9]{1,5}$")
+UPLOAD_TYPES = {".wav", ".flac", ".ogg", ".mp3", ".m4a", ".aif", ".aiff", ".fuz", ".xwm"}
+
+
+class Refused(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Server:
+    def __init__(self, service, port: int = 8765, network: bool = False):
+        self.service, self.network = service, network
+        self.token = settings.load()["server_token"]
+        if len(self.token) < 20:
+            self.token = secrets.token_urlsafe(24)
+            settings.save(server_token=self.token)
+        self.httpd = ThreadingHTTPServer(("0.0.0.0" if network else "127.0.0.1", port), Handler)
+        self.httpd.daemon_threads = True
+        self.httpd.app = self
+        self.port = self.httpd.server_address[1]
+
+    def start(self):
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def urls(self) -> list:
+        urls = [f"http://127.0.0.1:{self.port}"]
+        if self.network:
+            name = socket.gethostname()
+            if "." not in name:
+                name += ".local"
+            urls.append(f"http://{name}:{self.port}")
+            try:  # no packet is sent; this only picks the outgoing interface
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect(("10.255.255.255", 1))
+                    urls.append(f"http://{s.getsockname()[0]}:{self.port}")
+            except OSError:
+                pass
+        return urls
+
+
+def web_dir(kind: str) -> Path:
+    folder = paths.DATA_DIR / "web" / kind
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def publish(source) -> str:
+    """Copy a result where /api/files/<id> can serve it, and nothing else can be reached."""
+    source = Path(source)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:32]  # same content, same file
+    file_id = digest + source.suffix.lower()
+    target = web_dir("outputs") / file_id
+    if not target.exists():
+        shutil.copyfile(source, target)
+    return file_id
+
+
+def stored(file_id: str) -> Path:
+    if FILE_ID.match(file_id or ""):
+        for kind in ("uploads", "outputs"):
+            path = web_dir(kind) / file_id
+            if path.is_file():
+                return path
+    raise Refused(404, "No such file.")
+
+
+def library_root(index) -> str:
+    roots = settings.load()["libraries"]
+    if not str(index).isdigit() or int(index) >= len(roots):
+        raise Refused(404, "No such library. Add its folder on the computer running VoiceSynth.")
+    return roots[int(index)]
+
+
+def file_of(ref) -> Path:
+    """Remote callers name files only by what they uploaded, got back, or what a library holds."""
+    if not isinstance(ref, dict):
+        raise Refused(400, "A file is {\"upload\": id} or {\"library\": n, \"path\": relative}.")
+    if "upload" in ref:
+        return stored(ref["upload"])
+    return library.resolve(library_root(ref.get("library", 0)), ref.get("path", ""))
+
+
+def register_lip_server(body: dict) -> dict:
+    """A Windows PC offering to make lip files. Saved only if this computer can reach it."""
+    url, token = str(body.get("url", "")), str(body.get("token", ""))
+    if not re.match(r"^http://[A-Za-z0-9.\-]+:\d{1,5}$", url) or len(token) < 20:
+        raise Refused(400, "Send the PC's address as http://host:port, and its access token.")
+    Client(url, token).call("GET", "/api/health")
+    settings.save(lip_server=url, lip_token=token)
+    return {"lip_server": url}
+
+
+def describe_voice(profile: dict) -> dict:
+    out = {k: v for k, v in profile.items() if k != "reference_path"}
+    out["reference"] = publish(profile["reference_path"])
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "VoiceSynth"
+
+    def log_message(self, *args):  # stderr is the app's log; don't record every request
+        pass
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_DELETE(self):
+        self._handle("DELETE")
+
+    def _handle(self, method):
+        url = urllib.parse.urlsplit(self.path)
+        query = dict(urllib.parse.parse_qsl(url.query))
+        try:
+            if method == "GET" and url.path == "/":
+                return self._send(200, WEB.read_bytes(), "text/html; charset=utf-8")
+            if method == "POST" and url.path == "/api/login":
+                return self._login(self._json())
+            self._authorize(method)
+            if method == "GET" and url.path.startswith("/api/files/"):
+                path = stored(url.path.rsplit("/", 1)[-1])
+                kind = "audio/wav" if path.suffix == ".wav" else "application/octet-stream"
+                return self._send(200, path.read_bytes(), kind)
+            self._send(200, json.dumps(self._route(method, url.path, query)).encode(), "application/json")
+        except Refused as error:
+            self._fail(error.status, str(error))
+        except (ValueError, KeyError, TypeError, FileNotFoundError, RuntimeError) as error:
+            self._fail(400, str(error))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as error:
+            traceback.print_exc(file=sys.stderr)
+            self._fail(500, str(error) or type(error).__name__)
+
+    def _send(self, status, body, kind, headers=()):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _fail(self, status, message):
+        self.close_connection = True  # an unread request body would corrupt the next one
+        self._send(status, json.dumps({"error": message}).encode(), "application/json")
+
+    def _body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= length <= MAX_BODY:
+            raise Refused(413, "That file is too large.")
+        return self.rfile.read(length)
+
+    def _json(self) -> dict:
+        data = self._body()
+        return json.loads(data) if data else {}
+
+    def _matches(self, token) -> bool:
+        return bool(token) and hmac.compare_digest(token.encode(), self.server.app.token.encode())
+
+    def _login(self, body):
+        if not self._matches(body.get("token", "")):
+            raise Refused(401, "Wrong access token.")
+        cookie = f"voicesynth={self.server.app.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"
+        self._send(200, b"{}", "application/json", [("Set-Cookie", cookie)])
+
+    def _authorize(self, method):
+        bearer = self.headers.get("Authorization", "")
+        if bearer.startswith("Bearer ") and self._matches(bearer[7:]):
+            return
+        cookies = dict(p.strip().split("=", 1) for p in self.headers.get("Cookie", "").split(";") if "=" in p)
+        if not self._matches(cookies.get("voicesynth", "")):
+            raise Refused(401, "An access token is needed.")
+        # A cookie is sent by the browser on its own, so writes must come from our page.
+        origin = self.headers.get("Origin")
+        if method != "GET" and origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+            raise Refused(403, "Cross-site request refused.")
+
+    def _route(self, method, path, query):
+        service = self.server.app.service
+        route = (method, path)
+        if route == ("GET", "/api/health"):
+            return {**service.run("health", {}), "lip_tools": {k: bool(v) for k, v in lips.tools().items()}}
+        if route == ("POST", "/api/lip-server"):
+            return register_lip_server(self._json())
+        if route == ("GET", "/api/voices"):
+            found = service.run("voices", {})
+            return {"voices": found["voices"], "profiles": [describe_voice(p) for p in found["profiles"]]}
+        if route == ("POST", "/api/uploads"):
+            suffix = Path(query.get("name", "")).suffix.lower()
+            if suffix not in UPLOAD_TYPES:
+                raise Refused(400, "Upload an audio file: " + " ".join(sorted(UPLOAD_TYPES)))
+            file_id = uuid.uuid4().hex + suffix
+            (web_dir("uploads") / file_id).write_bytes(self._body())
+            return {"id": file_id}
+        if route == ("POST", "/api/analyze"):
+            clips = [str(file_of(c)) for c in self._json()["clips"]]
+            reports = service.run("analyze_clips", {"paths": clips})["clips"]
+            return {"clips": [{**r, "path": Path(r["path"]).name} for r in reports]}
+        if route == ("POST", "/api/voices"):
+            body = self._json()
+            return describe_voice(service.run("create_voice", {
+                "name": body["name"], "source": body.get("source", ""),
+                "clips": [str(file_of(c)) for c in body["clips"]]}))
+        match = re.match(r"^/api/voices/([a-z0-9-]+)(/bake)?$", path)
+        if match and method == "POST" and match[2]:
+            return describe_voice(service.run("bake_voice", {"id": match[1]}))
+        if match and method == "DELETE" and not match[2]:
+            return service.run("delete_voice", {"id": match[1]})
+        if route == ("POST", "/api/generate"):
+            return self._generate(service, self._json())
+        if route == ("POST", "/api/transcribe"):
+            return service.run("transcribe", {"path": str(file_of(self._json()["file"]))})
+        if route == ("GET", "/api/libraries"):
+            return {"libraries": [{"id": i, "name": Path(r).name or r}
+                                  for i, r in enumerate(settings.load()["libraries"])]}
+        if route == ("GET", "/api/library"):
+            return library.search(library_root(query.get("library", 0)), query.get("q", ""),
+                                  query.get("voice_type", ""), int(query.get("offset", 0)),
+                                  int(query.get("limit", 100)), query.get("refresh") == "1")
+        if route == ("POST", "/api/inspect"):
+            result = library.inspect(file_of(self._json()["file"]))
+            return {**result, "audio": publish(result["audio"])}
+        if route == ("POST", "/api/lips"):
+            body = self._json()
+            items = [{"path": str(file_of(i["file"])), "text": i.get("text", ""), "name": i.get("name")}
+                     for i in body["items"]]
+            made = service.run("make_lips", {"items": items, "method": body.get("method", "facefx"),
+                                             "plugin": body.get("plugin", ""),
+                                             "voice_type": body.get("voice_type", "")})
+            return {"results": [{"name": r["name"], "error": r["error"],
+                                 "files": [{"id": publish(f), "name": Path(f).name}
+                                           for f in [r["wav"], *r["files"]]]} for r in made["results"]]}
+        raise Refused(404, "No such endpoint.")
+
+    def _generate(self, service, body):
+        made = service.run("generate", {
+            "voice": body["voice"], "text": body["text"], "output_dir": str(web_dir("outputs") / "takes"),
+            "tone": body.get("tone", "normal"), "direction": body.get("direction", ""),
+            "seed": int(body.get("seed", 697)), "best_of": max(1, min(int(body.get("best_of", 4)), 4))})
+        result = {"file": publish(made["path"]), "duration": made["duration"]}
+        Path(made["path"]).unlink(missing_ok=True)
+        if body.get("check") and service.run("health", {})["whisper"]:
+            result["heard"] = service.run("transcribe", {"path": str(stored(result["file"]))})["text"]
+        return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Serve VoiceSynth's web page and REST API.")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--network", action="store_true", help="let other computers connect (default: this one only)")
+    args = parser.parse_args(argv)
+    from .__main__ import Service
+
+    server = Server(Service(), port=args.port, network=args.network)
+    for url in server.urls():
+        print(url)
+    print(f"Access token: {server.token}", flush=True)
+    try:
+        server.httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

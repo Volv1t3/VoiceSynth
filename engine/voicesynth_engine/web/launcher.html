@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>VoiceSynth</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 6%, transparent); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font: 14px/1.5 system-ui, sans-serif; display: grid; gap: 12px; }
+  .card { border: 1px solid var(--line); background: var(--soft); border-radius: 10px; padding: 14px; display: grid; gap: 10px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  button, input { font: inherit; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: Canvas; color: CanvasText; }
+  button { cursor: pointer; white-space: nowrap; }
+  button.primary { background: #e8a13a; border-color: #e8a13a; color: #1a1a1a; }
+  h2 { margin: 0; font-size: 15px; }
+  .muted { opacity: .65; font-size: 12px; }
+  .error { color: #e5484d; }
+</style>
+<div class="card">
+  <h2>This PC</h2>
+  <div class="muted">Game audio library and lip files.</div>
+  <div class="row"><button class="primary" id="local">Open</button><span class="grow"></span><label><input type="checkbox" id="share"> Allow other computers</label><button id="server">Start server</button></div>
+  <div id="serverState" class="muted"></div>
+  <div class="row" id="tokenRow" hidden><input id="mine" type="password" class="grow" readonly aria-label="This PC's access token"><button id="reveal">Show</button><button id="copy">Copy</button><button id="renew">New token</button></div>
+</div>
+<div class="card">
+  <h2>Connect to the Mac</h2>
+  <div class="muted">Generate and clone voices. Turn on Sharing on the Mac, allowing other computers.</div>
+  <div class="row"><input id="url" class="grow" placeholder="mac.local:8765"><input id="token" type="password" class="grow" placeholder="Access token"><button class="primary" id="connect">Connect</button></div>
+  <div class="row"><button id="pair">Use this PC for the Mac's lip files</button><button id="forget">Forget</button></div>
+  <div id="error" class="error"></div>
+</div>
+<div class="card">
+  <h2>Lip tools</h2>
+  <div id="tools" style="display:grid;gap:6px"></div>
+</div>
+<div class="card">
+  <h2>Game audio folders</h2>
+  <div id="libraries" style="display:grid;gap:6px"></div>
+  <div class="row"><button id="add">Add folder</button></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const names = { facefx: "FaceFXWrapper.exe", fonix: "FonixData.cdf", xwmaencode: "xWMAEncode.exe", game: "Fallout 4 folder" };
+function show(s) {
+  $("tools").replaceChildren(...Object.entries(names).map(([key, label]) => {
+    const button = el("button", { textContent: "Choose" });
+    button.onclick = async () => show(await pywebview.api.choose(key));
+    return el("div", { className: "row" }, el("b", { textContent: label }), el("span", { className: "grow muted", textContent: s.tools[key] || "Not set" }), button);
+  }));
+  $("libraries").replaceChildren(...s.libraries.map(folder => {
+    const button = el("button", { textContent: "Remove" });
+    button.onclick = async () => show(await pywebview.api.remove_library(folder));
+    return el("div", { className: "row" }, el("span", { className: "grow", textContent: folder }), button);
+  }));
+  const server = s.sharing;
+  if (server.running) $("share").checked = server.on;
+  $("share").disabled = server.running;
+  $("server").textContent = server.running ? "Stop server" : "Start server";
+  $("serverState").textContent = server.running ? `Running at ${server.urls.join("  ·  ")}` : "Server stopped.";
+  $("tokenRow").hidden = !server.running;
+  $("mine").value = server.token;
+  if (!$("url").value) { $("url").value = s.remote; $("token").value = s.remote_token; }
+}
+const note = (text, bad) => { $("error").textContent = text; $("error").className = bad ? "error" : "muted"; };
+window.addEventListener("pywebviewready", async () => {
+  const run = async work => { try { const r = await work(); if (r.tools) show(r); note(r.error || "", true); return r; } catch (e) { note(String(e), true); return {}; } };
+  $("local").onclick = () => run(() => pywebview.api.open_local());
+  $("server").onclick = () => run(() => $("server").textContent === "Stop server" ? pywebview.api.stop_server() : pywebview.api.start_server($("share").checked));
+  $("reveal").onclick = () => { const hidden = $("mine").type === "password"; $("mine").type = hidden ? "text" : "password"; $("reveal").textContent = hidden ? "Hide" : "Show"; };
+  $("copy").onclick = () => { $("mine").select(); $("mine").type === "password" ? navigator.clipboard.writeText($("mine").value) : document.execCommand("copy"); };
+  $("renew").onclick = () => confirm("Replace the token? Anything using the old one stops working.") && run(() => pywebview.api.new_token());
+  $("add").onclick = () => run(() => pywebview.api.add_library());
+  $("connect").onclick = () => { note("Connecting…"); run(() => pywebview.api.connect($("url").value, $("token").value)); };
+  $("pair").onclick = async () => { note("Registering with the Mac…"); const r = await run(() => pywebview.api.pair($("url").value, $("token").value)); if (r.paired) note("Done. The Mac now sends lip files to this PC."); };
+  $("forget").onclick = () => { $("url").value = $("token").value = ""; run(() => pywebview.api.forget()); };
+  show(await pywebview.api.state());
+});
+</script>
+</html>

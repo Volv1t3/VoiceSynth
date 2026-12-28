@@ -1,0 +1,35 @@
+name: Windows app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ffmpeg
+        run: choco install ffmpeg -y --no-progress
+      - name: Tests
+        working-directory: engine
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install -q -r requirements-desktop.txt
+          .venv\Scripts\python.exe -m pytest -q tests
+      - name: Build
+        # The Chocolatey command on PATH is only a shim; package the real program.
+        run: scripts\build-windows.ps1 -Ffmpeg (Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
+      - name: Start the packaged app
+        run: |
+          $p = Start-Process dist\VoiceSynth\VoiceSynth.exe -ArgumentList "--smoke-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:APPDATA\VoiceSynth\desktop.log" -ErrorAction SilentlyContinue; exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceSynth-Windows
+          path: dist/VoiceSynth
+          if-no-files-found: error

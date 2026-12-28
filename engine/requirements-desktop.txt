@@ -1,0 +1,4 @@
+-r requirements-windows.txt
+pywebview>=5.4
+pyinstaller>=6.11
+pytest

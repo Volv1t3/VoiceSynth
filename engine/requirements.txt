@@ -1,0 +1,8 @@
+# One environment runs both models. mlx is pinned to the version Caramel-2 ships with.
+mlx==0.32.5
+mlx-audio==0.6.13
+tokenizers>=0.22
+numpy>=2.2
+scipy>=1.15
+soundfile>=0.13
+pyloudnorm==0.2.0

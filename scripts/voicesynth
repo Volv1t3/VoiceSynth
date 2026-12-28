@@ -1,0 +1,5 @@
+#!/bin/bash
+# The command line tool. See: scripts/voicesynth --help
+engine="$(cd "$(dirname "$0")/../engine" && pwd)"
+# Keep the caller's working directory, so relative file names mean what they say.
+PYTHONPATH="$engine" HF_HUB_OFFLINE=1 exec "$engine/.venv/bin/python" -m voicesynth_engine.cli "$@"

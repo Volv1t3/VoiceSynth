@@ -1,0 +1,5 @@
+# Windows runs the library, lip files, web page and CLI. Speech generation stays on the Mac.
+numpy>=2.2
+scipy>=1.15
+soundfile>=0.13
+pyloudnorm==0.2.0

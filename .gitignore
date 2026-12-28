@@ -1,0 +1,12 @@
+.build/
+.swiftpm/
+build/
+DerivedData/
+.DS_Store
+__pycache__/
+.pytest_cache/
+engine/.venv/
+engine/vendor/
+engine/models/
+dist/
+.env
