@@ -35,6 +35,13 @@ import Testing
     }
 }
 
+/// Keeps the engine's output folder inside the test's own folder, not ~/Documents.
+private func isolateOutput(_ data: URL) throws {
+    try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+    let settings = ["output_dir": data.appendingPathComponent("output").path]
+    try JSONSerialization.data(withJSONObject: settings).write(to: data.appendingPathComponent("settings.json"))
+}
+
 /// Runs the real Python worker in demo mode (beeps), end to end.
 @MainActor @Suite struct EngineIntegrationTests {
     private func makeModel(_ data: URL) throws -> AppModel {
@@ -45,6 +52,7 @@ import Testing
             Issue.record("Run scripts/setup.sh first")
             throw CancellationError()
         }
+        try isolateOutput(data)
         return AppModel(configuration: .init(engineDirectory: engine, dataDirectory: data, python: URL(fileURLWithPath: python), demo: true))
     }
 
@@ -135,13 +143,16 @@ import Testing
         try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: data) }
         try Data("x".utf8).write(to: assets.appendingPathComponent("0001_1.fuz"))
+        try isolateOutput(data)
         let model = AppModel(configuration: .init(engineDirectory: engine, dataDirectory: data, demo: true))
         await model.startEngine()
         defer { model.stopEngine() }
 
         let root = data.appendingPathComponent("assets").path
         let settings = await model.addLibrary(root)
-        #expect(settings?.libraries == [root], "\(model.errorMessage ?? "")")
+        // The app's own output folder is listed too, once it exists.
+        let output = data.appendingPathComponent("output").path
+        #expect(settings?.libraries.filter { $0 != output } == [root], "\(model.errorMessage ?? "")")
         let page = await model.gameFiles(root: root)
         #expect(page?.files.map(\.voiceType) == ["NPCMPreston"])
 

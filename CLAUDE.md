@@ -17,11 +17,11 @@ cloning, VoxCPM2, Caramel baking and Whisper work with real weights (`scripts/vo
 NOT tested:
 - Anything on Windows: `start-windows.bat`, FaceFXWrapper, Creation Kit, xWMAEncode.
 - The `TOM3` face format (some Fallout 4 lines, mostly main characters): channels unknown, not drawn.
-- Swift written on Windows and never compiled: mouth preview, clone menu, game voice picker, linked libraries.
+- Compiled but not tried on screen: mouth preview, clone menu, game voice picker, linked libraries.
 - Sharing across two machines (localhost only so far). Nobody has judged sound quality.
 
 ## Next steps
-1. Build the Mac app and check the mouth preview.
+1. Check the mouth preview in the Mac app.
 2. Run the Windows side on the PC.
 3. Listen to cloned voices made from game clips.
 
