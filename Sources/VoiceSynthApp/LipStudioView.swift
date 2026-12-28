@@ -53,7 +53,10 @@ struct LipStudioView: View {
                     .fixedSize()
             }
             .textFieldStyle(.roundedBorder)
-            if settings?.lipServer.isEmpty ?? true {
+            if !model.linkedPC.isEmpty {
+                Label("Linked with \(model.linkedPC). Lip files are made there, with no address needed.", systemImage: "link")
+                    .font(.caption).foregroundStyle(.green)
+            } else if settings?.lipServer.isEmpty ?? true {
                 Label("No PC set, so lip files can't be made on this Mac yet.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
             }

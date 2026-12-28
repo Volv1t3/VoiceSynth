@@ -8,6 +8,7 @@ struct GameAudioView: View {
     @Environment(Player.self) private var player
     @ViewState private var libraries: [String] = []
     @ViewState private var root = ""
+    @ViewState private var output = ""
     @ViewState private var query = ""
     @ViewState private var voiceType = ""
     @ViewState private var offset = 0
@@ -17,7 +18,8 @@ struct GameAudioView: View {
     @ViewState private var loading = false
     @ViewState private var cloning: CloneRequest?
 
-    private struct Search: Equatable { var root, query, voiceType: String; var offset: Int }
+    private struct Search: Equatable { var root, query, voiceType: String; var offset, revision: Int }
+    private struct Loaded: Equatable { var ready: Bool; var revision: Int }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -40,12 +42,13 @@ struct GameAudioView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Game Audio")
         .toolbar { Button { addFolder() } label: { Label("Add Folder", systemImage: "folder.badge.plus") } }
-        .task(id: model.health != nil) {
+        .task(id: Loaded(ready: model.health != nil, revision: model.libraryRevision)) {
             guard model.health != nil, let settings = await model.toolSettings() else { return }
             libraries = settings.libraries
-            if !libraries.contains(root) { root = libraries.first ?? "" }
+            output = settings.output
+            if !libraries.contains(root) { root = libraries.first ?? ""; voiceType = ""; offset = 0; picked = [] }
         }
-        .task(id: Search(root: root, query: query, voiceType: voiceType, offset: offset)) {
+        .task(id: Search(root: root, query: query, voiceType: voiceType, offset: offset, revision: model.libraryRevision)) {
             try? await Task.sleep(nanoseconds: 250_000_000) // wait for typing to stop
             if !Task.isCancelled { await load() }
         }
@@ -57,7 +60,7 @@ struct GameAudioView: View {
     private var filters: some View {
         HStack {
             Picker("Library", selection: Binding(get: { root }, set: { root = $0; voiceType = ""; offset = 0; picked = [] })) {
-                ForEach(libraries, id: \.self) { Text(($0 as NSString).lastPathComponent).tag($0) }
+                ForEach(libraries, id: \.self) { Text(model.libraryName($0, output: output)).tag($0) }
             }
             .labelsHidden().frame(maxWidth: 180).help(root)
             TextField("Search names and folders", text: Binding(get: { query }, set: { query = $0; offset = 0 }))
@@ -71,6 +74,7 @@ struct GameAudioView: View {
                 .help("Read the folder again")
             Button(role: .destructive) { removeFolder() } label: { Image(systemName: "folder.badge.minus") }
                 .help("Stop listing this folder. No files are deleted.")
+                .disabled(root == output || root.hasPrefix("peer://"))
         }
     }
 
@@ -88,13 +92,12 @@ struct GameAudioView: View {
     }
 
     private func tile(_ file: GameFile) -> some View {
-        let full = (root as NSString).appendingPathComponent(file.path)
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Toggle("Use \(file.name)", isOn: Binding(
-                get: { picked.contains(full) },
-                set: { if $0 { picked.insert(full) } else { picked.remove(full) } }))
+                get: { picked.contains(file.path) },
+                set: { if $0 { picked.insert(file.path) } else { picked.remove(file.path) } }))
                 .labelsHidden()
-            Button { open(file, at: full) } label: {
+            Button { open(file) } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.name).lineLimit(1).truncationMode(.middle)
                     Text(file.voiceType).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -108,9 +111,14 @@ struct GameAudioView: View {
         .card()
         .contextMenu {
             Button("Clone the Voice \(file.voiceType.isEmpty ? "(top folder)" : file.voiceType)\u{2026}") { cloneVoice(file.voiceType) }
-            Button("Send This Clip to Voice Cloning\u{2026}") { cloning = CloneRequest(files: [URL(fileURLWithPath: full)]) }
+            Button("Send This Clip to Voice Cloning\u{2026}") { clone([file.path]) }
             Divider()
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: full)]) }
+            Button("Show in Finder") {
+                Task {
+                    let urls = await local([file.path])
+                    if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+                }
+            }
         }
     }
 
@@ -122,7 +130,7 @@ struct GameAudioView: View {
             Spacer()
             if !picked.isEmpty { Button("Clear") { picked = [] } }
             Button("Clone Voice From \(picked.count) Selected") {
-                cloning = CloneRequest(files: picked.sorted().map { URL(fileURLWithPath: $0) })
+                clone(picked.sorted())
             }
             .disabled(picked.isEmpty)
         }
@@ -135,9 +143,27 @@ struct GameAudioView: View {
         loading = false
     }
 
-    private func open(_ file: GameFile, at full: String) {
+    /// The engine finds each file, wherever its library lives.
+    private func local(_ paths: [String]) async -> [URL] {
+        var urls: [URL] = []
+        for path in paths {
+            guard let file = await model.libraryFile(root: root, path: path) else { return [] }
+            urls.append(URL(fileURLWithPath: file))
+        }
+        return urls
+    }
+
+    private func clone(_ paths: [String]) {
         Task {
-            guard let inspection = await model.inspect(path: full) else { return }
+            let urls = await local(paths)
+            if !urls.isEmpty { cloning = CloneRequest(files: urls) }
+        }
+    }
+
+    private func open(_ file: GameFile) {
+        Task {
+            guard let full = await model.libraryFile(root: root, path: file.path),
+                  let inspection = await model.inspect(path: full) else { return }
             opened = (file.path, inspection)
             player.play(inspection.audio)
         }
@@ -147,7 +173,7 @@ struct GameAudioView: View {
         Task {
             guard let voice = await model.gameVoiceClips(root: root, voiceType: voiceType) else { return }
             cloning = CloneRequest(files: voice.clips.map { URL(fileURLWithPath: $0.file) }, name: voiceType,
-                                   source: "Game voice \(voiceType) from \((root as NSString).lastPathComponent)")
+                                   source: "Game voice \(voiceType) from \(model.libraryName(root, output: output))")
         }
     }
 

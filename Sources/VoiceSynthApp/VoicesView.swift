@@ -284,6 +284,7 @@ struct GameVoicePicker: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var libraries: [String] = []
     @ViewState private var root = ""
+    @ViewState private var output = ""
     @ViewState private var filter = ""
     @ViewState private var voices: [VoiceTypeCount] = []
     @ViewState private var selected: String?
@@ -301,7 +302,7 @@ struct GameVoicePicker: View {
                                        description: Text("Add a folder on the Game Audio screen first."))
             } else {
                 Picker("Library", selection: $root) {
-                    ForEach(libraries, id: \.self) { Text(($0 as NSString).lastPathComponent).tag($0) }
+                    ForEach(libraries, id: \.self) { Text(model.libraryName($0, output: output)).tag($0) }
                 }
                 TextField("Filter voices, e.g. preston", text: $filter).textFieldStyle(.roundedBorder)
                 List(shown, id: \.name, selection: $selected) { voice in
@@ -325,7 +326,9 @@ struct GameVoicePicker: View {
         .frame(width: 460, height: 520)
         .task {
             working = true
-            libraries = (await model.toolSettings())?.libraries ?? []
+            let settings = await model.toolSettings()
+            libraries = settings?.libraries ?? []
+            output = settings?.output ?? ""
             root = libraries.first ?? ""
             working = false
         }
@@ -344,7 +347,7 @@ struct GameVoicePicker: View {
         Task {
             if let voice = await model.gameVoiceClips(root: root, voiceType: voiceType) {
                 choose(voice.clips.map { URL(fileURLWithPath: $0.file) }, voiceType,
-                       "Game voice \(voiceType) from \((root as NSString).lastPathComponent)")
+                       "Game voice \(voiceType) from \(model.libraryName(root, output: output))")
                 dismiss()
             }
             working = false

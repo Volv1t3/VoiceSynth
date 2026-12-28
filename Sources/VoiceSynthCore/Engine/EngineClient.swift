@@ -22,7 +22,7 @@ public struct EngineConfiguration: Sendable {
 /// Runs the Python worker and exchanges one JSON object per line with it.
 /// The worker handles requests one at a time, so calls queue up naturally.
 public final class EngineClient: @unchecked Sendable {
-    private struct Reply: Decodable { var id: Int?; var error: String? }
+    private struct Reply: Decodable { var id: Int?; var error: String?; var event: String?; var what: String? }
     private struct ResultReply<R: Decodable>: Decodable { var result: R }
     private struct Request<P: Encodable>: Encodable { var id: Int; var method: String; var params: P }
 
@@ -37,9 +37,13 @@ public final class EngineClient: @unchecked Sendable {
 
     /// Called once, off the main thread, when the worker exits by itself.
     private let onExit: @Sendable (String) -> Void
+    /// Called off the main thread when voices, libraries or files change, here or on a linked computer.
+    private let onChange: @Sendable (String) -> Void
 
-    public init(_ config: EngineConfiguration, onExit: @escaping @Sendable (String) -> Void = { _ in }) throws {
+    public init(_ config: EngineConfiguration, onChange: @escaping @Sendable (String) -> Void = { _ in },
+                onExit: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.onExit = onExit
+        self.onChange = onChange
         guard FileManager.default.isExecutableFile(atPath: config.python.path) else {
             throw EngineError(message: "The speech engine isn't set up yet. Run scripts/setup.sh in the project folder.")
         }
@@ -115,15 +119,19 @@ public final class EngineClient: @unchecked Sendable {
         lock.lock()
         buffer.append(data)
         var done: [(CheckedContinuation<Data, Error>, Result<Data, Error>)] = []
+        var changes: [String] = []
         while let newline = buffer.firstIndex(of: 0x0A) {
             let line = Data(buffer[buffer.startIndex..<newline])
             buffer = Data(buffer[buffer.index(after: newline)...])
-            guard let reply = try? JSONDecoder().decode(Reply.self, from: line), let id = reply.id,
+            guard let reply = try? JSONDecoder().decode(Reply.self, from: line) else { continue }
+            if reply.event != nil, let what = reply.what { changes.append(what) }
+            guard let id = reply.id,
                   let continuation = pending.removeValue(forKey: id) else { continue }
             done.append((continuation, reply.error.map { .failure(EngineError(message: $0)) } ?? .success(line)))
         }
         lock.unlock()
         for (continuation, result) in done { continuation.resume(with: result) }
+        for what in changes { onChange(what) }
     }
 
     private func appendLog(_ data: Data) {

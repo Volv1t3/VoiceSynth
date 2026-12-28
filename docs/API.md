@@ -25,8 +25,17 @@ A **file reference** is `{"upload": "<id>"}` or `{"library": 0, "path": "Sound/V
 | `POST /api/inspect` | `{"file": ref}` | waveform, mouth movement, sync |
 | `POST /api/lips` | `{"items": [{"file": ref, "text", "name"}], "method", "plugin", "voice_type"}` | files per line |
 
-`/api/generate` speaks one segment (about 30 words). Splitting long scripts and exact pauses are
-done by the Mac app's line editor, not by the API.
+`/api/generate` speaks one segment (about 30 words). For a whole script, split it with `/api/plan`,
+generate each segment, then join them with `/api/export`.
+
+| Request | Body | Returns |
+|---|---|---|
+| `POST /api/plan` | `{"script", "tone", "settings"}` | `segments` (text, tone, pause_after_ms), `issues` |
+| `POST /api/export` | `{"name", "segments": [{"file", "pause_after_ms", "text"}], "format": "game" or "master", "lips"}` | the saved line; `"preview": true` only joins |
+| `POST /api/save` | `{"file", "name"}` | copies a generated file into `Audio` |
+| `GET`, `PUT /api/project` | | the line studio's saved lines |
+| `GET /api/events` | WebSocket | `{"event": "changed", "what"}` |
+| `GET /api/link` | WebSocket, Bearer token only | the link between two computers (see `engine/voicesynth_engine/link.py`) |
 
 ## CLI
 

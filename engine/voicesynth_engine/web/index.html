@@ -27,9 +27,14 @@
   .error { color: #e5484d; }
   .menu { position: fixed; z-index: 9; display: grid; gap: 4px; padding: 6px; background: Canvas; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px #0006; }
   .menu button { text-align: left; }
+  #Studio:not([hidden]) { grid-template-columns: minmax(130px, 200px) minmax(0, 1fr); align-items: start; }
+  @media (max-width: 700px) { #Studio:not([hidden]) { grid-template-columns: minmax(0, 1fr); } }
+  #script { font-size: 15px; resize: vertical; }
+  .pause input { max-width: 240px; }
+  #linkState { margin-left: auto; align-self: center; }
   [hidden] { display: none !important; }
 </style>
-<nav id="nav" hidden><b>VoiceSynth</b></nav>
+<nav id="nav" hidden><b>VoiceSynth</b><span id="linkState" class="muted"></span><button type="button" id="openFolder" hidden>Open saved files</button></nav>
 <main>
   <form id="login" class="card" hidden>
     <label>Access token, shown by the computer running VoiceSynth</label>
@@ -66,6 +71,33 @@
     <div id="voiceList" style="display:grid;gap:12px"></div>
   </section>
 
+  <section id="Studio" hidden>
+    <div style="display:grid;gap:8px">
+      <div class="row"><button type="button" id="addLine">New line</button><button type="button" id="deleteLine">Delete</button></div>
+      <div id="lines" style="display:grid;gap:4px"></div>
+    </div>
+    <div style="display:grid;gap:12px;min-width:0">
+      <div class="card">
+        <div class="row"><input id="lineName" class="grow" aria-label="File name" placeholder="File name">
+          <label>Voice <select id="lineVoice"></select></label><label>Base tone <select id="lineTone"></select></label></div>
+        <div class="row"><select id="wrapTone" aria-label="Tone for the selected text"></select>
+          <span class="muted">Breath</span><button type="button" data-insert="<p:200>">Short</button><button type="button" data-insert="<p:500>">Medium</button><button type="button" data-insert="<p:900>">Long</button>
+          <input id="pauseMs" type="number" min="0" max="10000" value="750" style="width:80px" aria-label="Exact pause in milliseconds"><button type="button" id="exactPause">Exact pause (ms)</button><button type="button" data-insert="[break]">Split here</button>
+          <span class="muted">Hesitate</span><button type="button" data-insert="um,">um</button><button type="button" data-insert="uh,">uh</button><button type="button" data-insert="...">Trail off…</button><button type="button" id="stammer">Stammer</button></div>
+        <textarea id="script" rows="6" aria-label="Script" placeholder="Write the line. Select words to give them their own tone."></textarea>
+        <div id="issues" class="error"></div>
+        <div class="row"><button type="button" id="breakDown" class="primary">Break down</button><button type="button" id="generateLine" class="primary">Generate</button><button type="button" id="playLine">Play line</button>
+          <label><input type="checkbox" id="checkWords" checked> Check the words</label></div>
+        <div class="row"><button type="button" id="saveGame">Save game WAV</button><button type="button" id="saveMaster">Save master WAV</button><button type="button" id="saveLips">Save with lip files</button><button type="button" id="saveAll">Save all finished lines</button></div>
+        <details><summary>Splitting and pronunciations</summary>
+          <div class="row"><label>Words per segment <input id="maxWords" type="number" min="4" max="60" style="width:70px"></label><label><input type="checkbox" id="onePerSentence"> One sentence per segment</label></div>
+          <textarea id="pronunciations" rows="3" placeholder="One per line, e.g.  Sector 111 = Sector one eleven" aria-label="Pronunciations"></textarea></details>
+      </div>
+      <div id="segments" style="display:grid;gap:8px"></div>
+      <div id="exported" style="display:grid;gap:12px"></div>
+    </div>
+  </section>
+
   <section id="Speak" hidden>
     <div class="card">
       <div class="row"><select id="voice" class="grow"></select><select id="tone"><option>normal</option><option>thinking</option><option>happy</option><option>excited</option><option>serious</option><option>shout</option></select></div>
@@ -92,7 +124,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-let libraryOffset = 0, picked = new Map();
+let libraryOffset = 0, picked = new Map(), listening = false;
 
 async function api(method, path, body, raw) {
   const r = await fetch(path, { method, body: raw ?? (body && JSON.stringify(body)) });
@@ -112,7 +144,7 @@ async function busy(button, message, work) {
 function showLogin() { $("login").hidden = false; $("nav").hidden = true; document.querySelectorAll("section").forEach(s => s.hidden = true); }
 function show(tab) {
   document.querySelectorAll("section").forEach(s => s.hidden = s.id !== tab);
-  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.textContent === tab));
+  document.querySelectorAll("nav button.tab").forEach(b => b.classList.toggle("on", b.textContent === tab));
 }
 
 function draw(canvas, d) {
@@ -245,6 +277,7 @@ addEventListener("scroll", closeMenu, true);
 
 async function loadVoices() {
   const d = await api("GET", "/api/voices");
+  studioVoices(d.voices);
   $("voice").replaceChildren(...d.voices.map(v => el("option", { value: v.id, textContent: v.name + (v.cloned ? ` (${v.engine})` : "") })));
   $("voiceList").replaceChildren(...d.profiles.map(p => {
     const bake = el("button", { textContent: p.baked ? "Baked into Caramel" : "Bake into Caramel", disabled: p.baked });
@@ -283,7 +316,7 @@ $("say").onclick = () => busy($("say"), "Generating… the first time loads the 
   const text = $("text").value.trim(); if (!text) throw new Error("Write something to say.");
   const d = await api("POST", "/api/generate", { voice: $("voice").value, text, tone: $("tone").value, check: $("check").checked, seed: 1 + Math.floor(Math.random() * 999999) });
   $("takes").prepend(el("div", { className: "card" }, el("b", { textContent: text }), el("audio", { controls: true, autoplay: true, src: "/api/files/" + d.file }),
-    el("div", { className: "muted", textContent: d.heard ? "The checker heard: " + d.heard : "" }), el("div", { className: "row" }, el("a", { href: "/api/files/" + d.file, download: "line.wav", textContent: "Download WAV" }))));
+    el("div", { className: "muted", textContent: d.heard ? "The checker heard: " + d.heard : "" }), el("div", { className: "row" }, saveButton(d.file, text))));
 });
 $("lipFiles").onchange = () => $("lipRows").replaceChildren(...[...$("lipFiles").files].map(f => el("div", { className: "row" }, el("span", { textContent: f.name }), el("input", { className: "grow", placeholder: "Words spoken in this file" }))));
 $("method").onchange = () => $("plugin").hidden = $("vtype").hidden = $("method").value !== "creationkit";
@@ -302,13 +335,53 @@ $("makeLips").onclick = () => busy($("makeLips"), "Making lip files…", async (
 });
 $("inspectFile").onchange = () => busy(null, "Reading…", async () => { const f = $("inspectFile").files[0]; await preview($("inspected"), { upload: await upload(f) }, f.name); });
 
-["Library", "Voices", "Speak", "Lips"].forEach(t => { const b = el("button", { textContent: t }); b.onclick = () => show(t); $("nav").append(b); });
+function saveButton(file, text) {
+  const b = el("button", { textContent: "Save to folder" });
+  b.onclick = () => busy(b, "Saving…", async () => { const d = await api("POST", "/api/save", { file, name: text.slice(0, 40) }); say("Saved: " + d.path); await new Promise(r => setTimeout(r, 4000)); });
+  return b;
+}
+["Library", "Voices", "Studio", "Speak", "Lips"].forEach(t => { const b = el("button", { textContent: t, className: "tab" }); b.onclick = () => show(t); $("linkState").before(b); });
+$("openFolder").onclick = () => busy(null, "", () => api("POST", "/api/open-folder"));
+
+async function loadLibraries(libs) {
+  libs ??= (await api("GET", "/api/libraries")).libraries;
+  for (const id of ["root", "gameRoot"]) {
+    const chosen = $(id).selectedOptions[0]?.textContent;
+    $(id).replaceChildren(...libs.map(l => el("option", { value: l.id, textContent: l.name })));
+    const same = libs.find(l => l.name === chosen);
+    if (same) $(id).value = same.id;
+  }
+  return libs;
+}
+function showLink(link) { $("linkState").textContent = link?.connected ? "Linked with " + (link.peer || "another computer") : ""; }
+
+// The server tells us when something changes, here or on the linked computer.
+function listen() {
+  const socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/events");
+  socket.onmessage = async e => {
+    const { what } = JSON.parse(e.data);
+    try {
+      showLink((await api("GET", "/api/health")).link);
+      if (what === "voices") await loadVoices();
+      if (what === "libraries") { await loadLibraries(); await loadLibrary(); await loadGameVoices(); await loadVoices(); }
+      if (what === "files") {
+        await loadLibraries();  // the first saved file creates the VoiceSynth Files library
+        if ($("root").selectedOptions[0]?.textContent.startsWith("VoiceSynth Files")) await loadLibrary();
+      }
+    } catch (x) { say(x.message, true); }
+  };
+  socket.onclose = () => setTimeout(listen, 3000);
+}
 async function start() {
   try {
     const health = await api("GET", "/api/health");
     $("login").hidden = true; $("nav").hidden = false; show("Library"); showPicked();
     const libs = (await api("GET", "/api/libraries")).libraries;
-    for (const id of ["root", "gameRoot"]) $(id).replaceChildren(...libs.map(l => el("option", { value: l.id, textContent: l.name })));
+    await loadLibraries(libs);
+    showLink(health.link);
+    $("openFolder").hidden = location.hostname !== "127.0.0.1";
+    await loadStudio(health).then(showProjectSettings).catch(e => say(e.message, true));
+    if (!listening) { listening = true; listen(); }
     // The Mac being away must not stop the library from loading.
     let trouble = health.mac_error || "";
     await loadVoices().catch(e => trouble = e.message);
@@ -319,6 +392,7 @@ async function start() {
 }
 // The desktop app passes the token after "#", which is never sent over the network in the address.
 (async () => {
+  await new Promise(r => document.readyState === "complete" ? r() : addEventListener("load", r));  // studio.js comes after us
   const given = new URLSearchParams(location.hash.slice(1)).get("token");
   if (given) {
     history.replaceState(null, "", location.pathname);
@@ -327,4 +401,5 @@ async function start() {
   start();
 })();
 </script>
+<script src="/studio.js"></script>
 </html>

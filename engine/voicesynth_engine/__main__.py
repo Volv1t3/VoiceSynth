@@ -7,12 +7,13 @@
 import json
 import os
 import sys
+import threading
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import audio, library, lips, paths, settings, store
+from . import audio, library, link, lips, outputs, paths, settings, store
 from .backends import CARAMEL_VOICES, DemoModels, Models
 
 
@@ -29,13 +30,18 @@ class Service:
         if method not in METHODS:
             raise ValueError(f"Unknown method: {method}")
         if method in MODEL_METHODS:
-            return self._models_thread.submit(getattr(self, method), **params).result()
-        return getattr(self, method)(**params)
+            result = self._models_thread.submit(getattr(self, method), **params).result()
+        else:
+            result = getattr(self, method)(**params)
+        if method in CHANGES:
+            link.hub.emit(CHANGES[method])
+        return result
 
     # -- game assets -------------------------------------------------------
 
     def get_settings(self):
-        return {**settings.load(), "tools": lips.tools()}
+        return {**settings.load(), "libraries": library.roots(), "tools": lips.tools(),
+                "output": str(outputs.root())}
 
     def set_settings(self, changes: dict):
         settings.save(**changes)
@@ -59,6 +65,13 @@ class Service:
 
     def library_audio(self, root, path):
         return {"path": str(library.preview(library.resolve(root, path)))}
+
+    def library_file(self, root, path):
+        """A local copy of a library file, wherever the library is."""
+        return {"path": str(library.resolve(root, path))}
+
+    def link_status(self):
+        return link.hub.status()
 
     def inspect_file(self, path):
         return library.inspect(path)
@@ -132,7 +145,9 @@ class Service:
         return {"clips": clips}
 
     def create_voice(self, name, clips, source=""):
-        return store.create(name, clips, source)
+        made = store.create(name, clips, source)
+        outputs.keep("Voices", made["reference_path"], name)
+        return made
 
     def bake_voice(self, id):
         return self.models.bake(id)
@@ -143,11 +158,29 @@ class Service:
         return {}
 
 
+CHANGES = {"create_voice": "voices", "bake_voice": "voices", "delete_voice": "voices",
+           "library_add": "libraries", "library_remove": "libraries", "assemble": "files"}
 METHODS = {m for m in vars(Service) if not m.startswith("_") and m != "run"}
 MODEL_METHODS = {"generate", "transcribe", "bake_voice", "delete_voice"}
 
 
 def serve(service, lines, out):
+    writing = threading.Lock()
+
+    def write(message):
+        with writing:
+            out.write(json.dumps(message, ensure_ascii=False) + "\n")
+            out.flush()
+
+    # The app hears about changes, including ones made on the other computer, without asking.
+    heard = link.hub.listen()
+
+    def forward():
+        while (event := heard.get()) is not None:
+            write(event)
+
+    teller = threading.Thread(target=forward, daemon=True)
+    teller.start()
     for line in lines:
         if not line.strip():
             continue
@@ -160,8 +193,10 @@ def serve(service, lines, out):
         except Exception as error:
             traceback.print_exc(file=sys.stderr)
             reply = {"id": request_id, "error": str(error) or type(error).__name__}
-        out.write(json.dumps(reply, ensure_ascii=False) + "\n")
-        out.flush()
+        write(reply)
+    link.hub.unlisten(heard)
+    heard.put(None)
+    teller.join()
 
 
 def main():
@@ -169,7 +204,14 @@ def main():
     # Keep the real stdout for replies and send everything else to stderr.
     replies = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
-    serve(Service(demo=os.environ.get("VOICESYNTH_DEMO") == "1"), sys.stdin, replies)
+    service = Service(demo=os.environ.get("VOICESYNTH_DEMO") == "1")
+    saved = settings.load()
+    if saved["share_on_start"]:
+        try:
+            service.share_start(network=saved["share_network"])
+        except OSError as error:
+            print(f"Sharing couldn't start: {error}", file=sys.stderr)
+    serve(service, sys.stdin, replies)
 
 
 if __name__ == "__main__":

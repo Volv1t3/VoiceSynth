@@ -4,12 +4,11 @@ import base64
 import shutil
 import subprocess
 import threading
-import uuid
 from pathlib import Path
 
 import soundfile as sf
 
-from . import audio, gamefiles, paths, settings
+from . import audio, gamefiles, link, outputs, settings
 
 _one_at_a_time = threading.Lock()  # the tools, and above all the Creation Kit, don't share well
 
@@ -36,11 +35,23 @@ def tools() -> dict:
             "game": next((g for g in games if (Path(g) / "Data").is_dir()), ""), "remote": s["lip_server"]}
 
 
-def make(items: list, out_dir=None, method: str = "facefx", plugin: str = "", voice_type: str = "") -> dict:
-    """items: [{"path": audio, "text": words, "name": output stem}]."""
+def can_make(method: str = "facefx") -> bool:
+    """Whether this computer has the tools itself."""
+    found = tools()
+    if method == "creationkit":
+        return bool(found["game"])
+    return bool(found["lipgenerator"] or (found["facefx"] and found["fonix"]))
+
+
+def make(items: list, out_dir=None, method: str = "facefx", plugin: str = "", voice_type: str = "",
+         here: bool = False) -> dict:
+    """items: [{"path": audio, "text": words, "name": output stem}].
+
+    `here` keeps the work on this computer, for requests that came from another one.
+    """
     if not items:
         raise ValueError("Add at least one audio file.")
-    folder = Path(out_dir) if out_dir else paths.DATA_DIR / "lips" / uuid.uuid4().hex[:12]
+    folder = Path(out_dir) if out_dir else outputs.folder("Lips")
     folder.mkdir(parents=True, exist_ok=True)
     jobs, names = [], set()
     for item in items:
@@ -50,11 +61,14 @@ def make(items: list, out_dir=None, method: str = "facefx", plugin: str = "", vo
             name, n = f"{stem}_{n}", n + 1
         names.add(name.lower())
         jobs.append((game_wav(item["path"], folder / f"{name}.wav"), (item.get("text") or "").strip()))
-    if settings.load()["lip_server"]:
+    if not here and link.hub.peer.get("lips") and not can_make(method):
+        results = _linked(jobs, method, plugin, voice_type)
+    elif not here and settings.load()["lip_server"]:
         results = _remote(jobs, method, plugin, voice_type)
     else:
         with _one_at_a_time:
             results = _local(jobs, method, plugin, voice_type)
+    link.hub.emit("files")
     return {"folder": str(folder), "results": results}
 
 
@@ -102,6 +116,23 @@ def _local(jobs, method, plugin, voice_type) -> list:
             results.append(_result(wav))
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             results.append(_result(wav, str(error)))
+    return results
+
+
+def _linked(jobs, method, plugin, voice_type) -> list:
+    """Have the computer at the other end of the link make them."""
+    items = [{"name": wav.stem, "text": text, "wav": base64.b64encode(wav.read_bytes()).decode()}
+             for wav, text in jobs]
+    reply = link.hub.request("make_lips", {"items": items, "method": method, "plugin": plugin,
+                                           "voice_type": voice_type}, timeout=1800)
+    by_name = {r["name"]: r for r in reply["results"]}
+    results = []
+    for wav, _ in jobs:
+        theirs = by_name.get(wav.stem, {"error": "The other computer returned nothing for this line.", "files": []})
+        for f in theirs["files"]:
+            if f["suffix"].lower() in (".lip", ".xwm", ".fuz"):  # the name is ours, never theirs
+                wav.with_suffix(f["suffix"].lower()).write_bytes(base64.b64decode(f["data"]))
+        results.append(_result(wav, theirs["error"]))
     return results
 
 

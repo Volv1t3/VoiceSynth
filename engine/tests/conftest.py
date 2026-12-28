@@ -24,3 +24,11 @@ def quiet(seconds, rate=48000, noise=0.0005):
 def data(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "VOICES_DIR", tmp_path / "voices")
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def nothing_of_the_users(tmp_path, monkeypatch):
+    """Tests never read or write this computer's real settings, voices or output folder."""
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(paths, "VOICES_DIR", tmp_path / "data/voices")
+    monkeypatch.setenv("VOICESYNTH_OUTPUT", str(tmp_path / "output"))

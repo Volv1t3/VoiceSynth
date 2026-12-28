@@ -3,6 +3,7 @@
 A library is a folder of extracted files, or a .ba2 archive read in place.
 """
 
+import base64
 import hashlib
 import os
 import struct
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import audio, ba2, lip, paths
+from . import audio, ba2, link, lip, outputs, paths, settings
 
 KINDS = (".fuz", ".xwm", ".wav")
 _index = {}  # root -> [(relative path with /, size)]
@@ -20,6 +21,55 @@ _archives = {}  # .ba2 root -> its entries
 
 def is_archive(root) -> bool:
     return str(root).lower().endswith(".ba2") and Path(root).is_file()
+
+
+PEER = "peer://"
+
+
+def local_roots() -> list:
+    """This computer's libraries: the added folders, then our own output folder."""
+    roots = list(settings.load()["libraries"])
+    mine = outputs.root()
+    if mine.is_dir() and str(mine) not in roots:
+        roots.append(str(mine))
+    return roots
+
+
+def roots() -> list:
+    """Everything browsable: ours, then the linked computer's as peer://<number>/<name>."""
+    theirs = link.hub.peer.get("libraries", []) if link.hub.connected else []
+    return local_roots() + [f"{PEER}{i}/{str(n).replace('/', '_')}" for i, n in enumerate(theirs)]
+
+
+def label(root: str) -> str:
+    if root == str(outputs.root()):
+        return "VoiceSynth Files"
+    return Path(root).name or root
+
+
+def is_peer(root) -> bool:
+    return str(root).startswith(PEER)
+
+
+def _theirs(root: str) -> int:
+    return int(root[len(PEER):].split("/", 1)[0])
+
+
+def _fetch(root: str, rel: str) -> Path:
+    """Bring one of the linked computer's files here."""
+    base = (paths.DATA_DIR / "peer" / hashlib.sha1(root.encode()).hexdigest()[:20]).resolve()
+    out = (base / rel).resolve()
+    if base not in out.parents or out.suffix.lower() not in KINDS:
+        raise ValueError(f"No such voice file: {rel}")
+    got = link.hub.request("file", {"library": _theirs(root), "path": rel})
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for path, data in ((out, got["data"]), (out.with_suffix(".lip"), got.get("lip"))):
+        if data:
+            content = base64.b64decode(data)
+            # Leave an unchanged file alone, so its preview is not made again.
+            if not path.is_file() or path.read_bytes() != content:
+                path.write_bytes(content)
+    return out
 
 
 def scan(root: str, refresh: bool = False) -> list:
@@ -32,7 +82,7 @@ def scan(root: str, refresh: bool = False) -> list:
         return _index[root]
     if not base.is_dir():
         raise ValueError(f"Not a folder or .ba2 archive: {root}")
-    if refresh or root not in _index:
+    if refresh or root not in _index or root == str(outputs.root()):  # ours changes as we work
         found = []
         for folder, _, names in os.walk(base):
             for name in names:
@@ -46,6 +96,9 @@ def scan(root: str, refresh: bool = False) -> list:
 def search(root: str, query: str = "", voice_type: str = "", offset: int = 0, limit: int = 100,
            refresh: bool = False) -> dict:
     """One page of files. Every word of `query` must appear somewhere in the path."""
+    if is_peer(root):
+        return link.hub.request("search", {"library": _theirs(root), "query": query, "voice_type": voice_type,
+                                           "offset": offset, "limit": limit, "refresh": refresh})
     files = scan(root, refresh)
     words = query.lower().split()
     kinds = {}
@@ -83,6 +136,8 @@ def _unpack(root: str, rel: str) -> Path:
 
 def resolve(root: str, rel: str) -> Path:
     """A file inside `root`; anything that escapes it is refused."""
+    if is_peer(root):
+        return _fetch(root, rel)
     base = _unpack(root, rel) if is_archive(root) else Path(root).resolve()
     path = (base / rel).resolve()
     if base not in path.parents or path.suffix.lower() not in KINDS or not path.is_file():
@@ -117,6 +172,12 @@ def voice_clips(root: str, voice_type: str, target: float = 60.0, limit: int = 4
     Game lines are short, so a voice is built from many. Cloning then picks the best
     phrases out of these.
     """
+    if is_peer(root):
+        found = link.hub.request("voice_clips", {"library": _theirs(root), "voice_type": voice_type,
+                                                 "target": target})
+        for clip in found["clips"]:
+            clip["file"] = str(resolve(root, clip["path"]))
+        return found
     lines = {}
     for rel, size in scan(root):
         parts = rel.split("/")

@@ -17,7 +17,7 @@ cloning, VoxCPM2, Caramel baking and Whisper work with real weights (`scripts/vo
 NOT tested:
 - Anything on Windows: `start-windows.bat`, FaceFXWrapper, Creation Kit, xWMAEncode.
 - The `TOM3` face format (some Fallout 4 lines, mostly main characters): channels unknown, not drawn.
-- The Swift mouth preview in `LipPreview.swift` (written on Windows, never compiled).
+- Swift written on Windows and never compiled: mouth preview, clone menu, game voice picker, linked libraries.
 - Sharing across two machines (localhost only so far). Nobody has judged sound quality.
 
 ## Next steps
@@ -42,6 +42,9 @@ NOT tested:
 - The worker's stdout is the protocol. Never print to it.
 - `.lip` = version, unpacked size, flags; flag 1 packs zero runs as `00` + uint16 count. Targets 0-15 are
   the mouth shapes (table in `lip.py`, confirmed with `LipGenerator.exe`). Checked on real FO4/FO76 files.
+- `script.py` ports `Sources/VoiceSynthCore/Script` for the web line studio (`web/studio.js`). Change both together.
+- `link.py`: the PC dials the Mac's sharing server; each side's libraries appear to the other as `peer://N/name`.
+  The Mac worker pushes `{"event": "changed", "what"}` lines. Output folders are in `outputs.py`.
 - `.ba2` voice archives are read in place (`ba2.py`). Lips can be made with the Creation Kit's
   `Tools/LipGen/LipGenerator/LipGenerator.exe`, so FaceFXWrapper is optional.
 - Real game data on the Windows PC: `D:\Fallout76Extracted`, Fallout 4 on `E:\SteamLibrary`.

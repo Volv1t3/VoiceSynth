@@ -11,7 +11,8 @@ from . import paths
 
 DEFAULTS = {"libraries": [], "facefx": "", "fonix": "", "xwmaencode": "", "game": "",
             "lip_server": "", "lip_token": "", "server_token": "",
-            "remote_url": "", "remote_token": ""}
+            "remote_url": "", "remote_token": "",
+            "output_dir": "", "share_on_start": False, "share_network": False}
 
 
 def load() -> dict:

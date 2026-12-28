@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 import VoiceSynthCore
 
-/// Opt-in web page and REST API. Off every time the app starts.
+/// Opt-in web page and REST API. Off when the app starts, unless you ask otherwise.
 struct SharingView: View {
     @Environment(AppModel.self) private var model
     @ViewState private var status: ShareStatus?
     @ViewState private var network = false
     @ViewState private var port = 8765
     @ViewState private var showToken = false
+    @ViewState private var onStart = false
 
     private var running: Bool { status?.running == true }
 
@@ -23,6 +24,15 @@ struct SharingView: View {
                     if network {
                         Label("Traffic is not encrypted. Use a network you trust, or a VPN.", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
+                    }
+                    Toggle("Start sharing when VoiceSynth opens", isOn: Binding(get: { onStart }, set: { on in
+                        onStart = on
+                        Task { _ = await model.shareWhenOpening(on, network: network) }
+                    }))
+                    Text("A Windows PC that paired with this Mac stays linked while sharing is on: each side sees the other's game audio, voices and lip files.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !model.linkedPC.isEmpty {
+                        Label("Linked with \(model.linkedPC)", systemImage: "link").font(.caption).foregroundStyle(.green)
                     }
                     HStack {
                         Text("Port")
@@ -66,10 +76,14 @@ struct SharingView: View {
             guard model.health != nil, let current = await model.sharingStatus() else { return }
             status = current
             if current.running { network = current.network }
+            onStart = (await model.toolSettings())?.shareOnStart ?? false
         }
     }
 
     private func toggle() {
-        Task { status = running ? await model.stopSharing() : await model.startSharing(port: port, network: network) }
+        Task {
+            status = running ? await model.stopSharing() : await model.startSharing(port: port, network: network)
+            if onStart { _ = await model.shareWhenOpening(true, network: network) }
+        }
     }
 }

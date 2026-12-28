@@ -42,6 +42,27 @@ They have not been tried in the game.
 the Library, or choose a voice under **Voices**. The clips are uploaded to the Mac, which clones and speaks
 (Sharing on the Mac must be on).
 
+**Line studio:** the **Studio** tab has the Mac app's editor: base tone, tone for selected words, breaths,
+exact pauses, splits, hesitations, takes and per-segment pauses. The Mac generates; **Save with lip files**
+joins the line on the PC and makes its `.lip`, `.xwm` and `.fuz`.
+
+**Linked computers:** once the PC is paired, it keeps a WebSocket open to the Mac while Mac Sharing is on
+(tick **Start sharing when VoiceSynth opens** to keep it that way). Each side lists the other's game audio and
+saved files, changes show up without refreshing, and the Mac has the PC make its lip files.
+
+## Saved files
+
+Finished work goes into one folder with `Voices`, `Audio` and `Lips` inside; a `.lip` has the same name as
+its `.wav`. On Windows it is `C:\Program Files (x86)\EvolvLabs\VoiceSynth` if that folder exists and you may
+write to it, otherwise `VoiceSynth Files` beside the app (or `Documents\VoiceSynth` when run from source).
+On the Mac it is `Documents/VoiceSynth`. The Windows app can change it under **This PC**.
+
+To use Program Files, run this once in an administrator PowerShell:
+
+```powershell
+$d = "${env:ProgramFiles(x86)}\EvolvLabs\VoiceSynth"; New-Item -ItemType Directory -Force $d; icacls $d /grant "${env:USERNAME}:(OI)(CI)M"
+```
+
 ## Game audio, sharing and automation
 
 **Game Audio** lists `.fuz`, `.xwm` and `.wav` files in folders of extracted assets (and `.ba2` voice

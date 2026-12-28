@@ -22,6 +22,12 @@ public final class AppModel {
     @ObservationIgnored private var client: EngineClient?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let configuration: EngineConfiguration
+    /// Goes up whenever a library or saved file changes, so open lists can reload.
+    public private(set) var libraryRevision = 0
+    /// The name of the Windows PC linked to this Mac, or empty.
+    public private(set) var linkedPC = ""
+    /// Where exports are offered by default: the Audio folder beside Voices and Lips.
+    public private(set) var audioFolder: URL?
     /// Set when project.json exists but can't be read, so it is never overwritten.
     @ObservationIgnored private var unreadableProject = false
 
@@ -77,16 +83,30 @@ public final class AppModel {
         guard engineState != .starting, health == nil else { return }
         engineState = .starting
         do {
-            let client = try EngineClient(configuration) { [weak self] log in
+            let client = try EngineClient(configuration, onChange: { [weak self] what in
+                Task { @MainActor in await self?.engineChanged(what) }
+            }, onExit: { [weak self] log in
                 Task { @MainActor in self?.engineExited(log) }
-            }
+            })
             self.client = client
             let health: EngineHealth = try await client.call("health", Empty())
             engineState = .ready(health)
             await refreshVoices()
+            linkedPC = await linkStatus()
+            if let output = await toolSettings()?.output {
+                let folder = URL(fileURLWithPath: output).appendingPathComponent("Audio")
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                audioFolder = folder
+            }
         } catch {
             engineState = .failed(error.localizedDescription)
         }
+    }
+
+    private func engineChanged(_ what: String) async {
+        guard health != nil else { return }
+        if what == "voices" { await refreshVoices() } else { libraryRevision += 1 }
+        linkedPC = await linkStatus()
     }
 
     public func stopEngine() {

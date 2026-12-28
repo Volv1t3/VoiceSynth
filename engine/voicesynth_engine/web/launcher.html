@@ -31,6 +31,11 @@
   <div id="error" class="error"></div>
 </div>
 <div class="card">
+  <h2>Saved files</h2>
+  <div class="muted">Voices, audio and lip files all go here. A line's .lip has the same name as its .wav.</div>
+  <div class="row"><span id="output" class="grow muted"></span><button id="openOutput">Open</button><button id="chooseOutput">Change</button></div>
+</div>
+<div class="card">
   <h2>Lip tools</h2>
   <div id="tools" style="display:grid;gap:6px"></div>
 </div>
@@ -55,6 +60,7 @@ function show(s) {
     button.onclick = async () => show(await pywebview.api.remove_library(folder));
     return el("div", { className: "row" }, el("span", { className: "grow", textContent: folder }), button);
   }));
+  $("output").textContent = s.output;
   const server = s.sharing;
   if (server.running) $("share").checked = server.on;
   $("share").disabled = server.running;
@@ -72,6 +78,8 @@ window.addEventListener("pywebviewready", async () => {
   $("reveal").onclick = () => { const hidden = $("mine").type === "password"; $("mine").type = hidden ? "text" : "password"; $("reveal").textContent = hidden ? "Hide" : "Show"; };
   $("copy").onclick = () => { $("mine").select(); $("mine").type === "password" ? navigator.clipboard.writeText($("mine").value) : document.execCommand("copy"); };
   $("renew").onclick = () => confirm("Replace the token? Anything using the old one stops working.") && run(() => pywebview.api.new_token());
+  $("openOutput").onclick = () => run(() => pywebview.api.open_output());
+  $("chooseOutput").onclick = () => run(() => pywebview.api.choose_output());
   $("add").onclick = () => run(() => pywebview.api.add_library());
   $("addGame").onclick = () => run(() => pywebview.api.add_game_voices());
   $("connect").onclick = () => { note("Connecting…"); run(() => pywebview.api.connect($("url").value, $("token").value)); };

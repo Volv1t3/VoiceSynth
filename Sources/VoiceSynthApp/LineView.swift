@@ -88,6 +88,7 @@ struct LineView: View {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.wav]
         panel.nameFieldStringValue = AppModel.fileName(line.name) + ".wav"
+        panel.directoryURL = model.audioFolder
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { if let file = await model.render(line.id, to: url, format: format) { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
     }
@@ -98,6 +99,7 @@ struct LineView: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
+        panel.directoryURL = model.audioFolder
         panel.message = "Files with the same names will be replaced."
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         Task { if await model.exportAll(to: folder, format: format) > 0 { NSWorkspace.shared.open(folder) } }

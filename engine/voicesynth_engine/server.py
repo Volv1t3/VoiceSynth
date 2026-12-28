@@ -21,10 +21,11 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import library, lips, paths, settings
+from . import audio, library, link, lips, outputs, paths, script, settings, ws
 from .client import Client
 
 WEB = Path(__file__).resolve().parent / "web" / "index.html"
+STUDIO = WEB.with_name("studio.js")
 MAX_BODY = 200 * 1024 * 1024
 FILE_ID = re.compile(r"^[0-9a-f]{32}\.[a-z0-9]{1,5}$")
 UPLOAD_TYPES = {".wav", ".flac", ".ogg", ".mp3", ".m4a", ".aif", ".aiff", ".fuz", ".xwm"}
@@ -53,11 +54,14 @@ class Server:
         self.httpd.daemon_threads = True
         self.httpd.app = self
         self.port = self.httpd.server_address[1]
+        self.sockets = set()  # open WebSockets, closed when the server stops
 
     def start(self):
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def stop(self):
+        for open_socket in list(self.sockets):
+            open_socket.close()
         self.httpd.shutdown()
         self.httpd.server_close()
 
@@ -104,7 +108,7 @@ def stored(file_id: str) -> Path:
 
 
 def library_root(index) -> str:
-    roots = settings.load()["libraries"]
+    roots = library.roots()
     if not str(index).isdigit() or int(index) >= len(roots):
         raise Refused(404, "No such library. Add its folder on the computer running VoiceSynth.")
     return roots[int(index)]
@@ -139,6 +143,59 @@ def fetched(mac: Client, file_id: str) -> str:
     return file_id
 
 
+def pronunciations() -> list:
+    return [(p.get("written", ""), p.get("spoken", "")) for p in studio_project().get("pronunciations", [])]
+
+
+def studio_project() -> dict:
+    try:
+        return json.loads((paths.DATA_DIR / "studio.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_studio_project(project: dict):
+    if not isinstance(project, dict):
+        raise Refused(400, "A project is an object.")
+    paths.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = paths.DATA_DIR / f"studio.{uuid.uuid4().hex}.tmp"
+    temporary.write_text(json.dumps(project, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(paths.DATA_DIR / "studio.json")
+
+
+def checked(made: dict, text: str) -> dict:
+    """Add the share of words the checker heard wrong."""
+    if "heard" in made:
+        made["error_rate"] = round(script.error_rate(text, made["heard"], pronunciations()), 3)
+    return made
+
+
+def export(service, body: dict) -> dict:
+    """Join a line's takes with their pauses into Audio/<name>.wav, and make its lip files."""
+    segments = body["segments"]
+    parts = [{"path": str(stored(s["file"])), "pause_after_ms": s.get("pause_after_ms", 0)} for s in segments]
+    game = body.get("format", "game") == "game"
+    rate, subtype = (44100, "PCM_16") if game else (48000, "PCM_24")
+    if body.get("preview"):
+        temporary = web_dir("outputs") / f"{uuid.uuid4().hex}.wav"
+        audio.assemble(parts, temporary, 48000, "PCM_16")
+        return {"file": temporary.name}
+    name = outputs.safe_name(body.get("name", "line"))
+    wav = outputs.folder("Audio") / f"{name}.wav"
+    service.run("assemble", {"segments": parts, "output": str(wav), "sample_rate": rate, "subtype": subtype})
+    result = {"name": name, "file": publish(wav), "path": str(wav), "lips": None}
+    if body.get("lips"):
+        words = " ".join(re.sub(r"<p:\d+>", " ", str(s.get("text", ""))) for s in segments)
+        try:
+            made = service.run("make_lips", {"items": [{"path": str(wav), "text": " ".join(words.split()),
+                                                        "name": name}]})["results"][0]
+            result["lips"] = {"error": made["error"], "files": [{"id": publish(f), "name": Path(f).name, "path": f}
+                                                                for f in made["files"]]}
+        except (ValueError, RuntimeError, OSError) as error:
+            result["lips"] = {"error": str(error), "files": []}  # the WAV is still good
+    return result
+
+
 def describe_voice(profile: dict) -> dict:
     out = {k: v for k, v in profile.items() if k != "reference_path"}
     out["reference"] = publish(profile["reference_path"])
@@ -160,12 +217,60 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._handle("DELETE")
 
+    def do_PUT(self):
+        self._handle("PUT")
+
+    def _link(self):
+        """Another VoiceSynth dialing in. Only a token in a header will do, never a cookie."""
+        bearer = self.headers.get("Authorization", "")
+        if not (bearer.startswith("Bearer ") and self._matches(bearer[7:])):
+            raise Refused(401, "An access token is needed.")
+        link_socket = ws.accept(self)
+        self.server.app.sockets.add(link_socket)
+        try:
+            link.hub.run(link_socket)
+        finally:
+            self.server.app.sockets.discard(link_socket)
+
+    def _events(self):
+        """Tell our page about changes as they happen, so it never has to ask."""
+        self._authorize("GET")
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+            raise Refused(403, "Cross-site request refused.")
+        page = ws.accept(self)
+        self.server.app.sockets.add(page)
+        heard = link.hub.listen()
+
+        def tell():
+            while (event := heard.get()) is not None:
+                try:
+                    page.send(json.dumps(event))
+                except OSError:
+                    page.close()
+
+        teller = threading.Thread(target=tell, daemon=True)
+        teller.start()
+        try:
+            while page.receive() is not None:
+                pass
+        finally:
+            link.hub.unlisten(heard)
+            heard.put(None)
+            self.server.app.sockets.discard(page)
+
     def _handle(self, method):
         url = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(url.query))
         try:
             if method == "GET" and url.path == "/":
                 return self._send(200, WEB.read_bytes(), "text/html; charset=utf-8")
+            if method == "GET" and url.path == "/studio.js":
+                return self._send(200, STUDIO.read_bytes(), "text/javascript; charset=utf-8")
+            if method == "GET" and url.path == link.PATH:
+                return self._link()
+            if method == "GET" and url.path == "/api/events":
+                return self._events()
             if method == "POST" and url.path == "/api/login":
                 return self._login(self._json())
             self._authorize(method)
@@ -250,11 +355,14 @@ class Handler(BaseHTTPRequestHandler):
             clips = [{"upload": mac.upload(file_of(c))} for c in body["clips"]]
             made = mac.call("POST", "/api/voices", {**body, "clips": clips})
             fetched(mac, made["reference"])
+            outputs.keep("Voices", stored(made["reference"]), made["name"])
+            link.hub.emit("voices")
             return made
         if (method, path) == ("POST", "/api/generate"):
-            made = mac.call("POST", "/api/generate", self._json())
+            body = self._json()
+            made = mac.call("POST", "/api/generate", body)
             fetched(mac, made["file"])
-            return made
+            return checked(made, body["text"])
         match = re.match(r"^/api/voices/([a-z0-9-]+)(/bake)?$", path)
         if match and method == "POST" and match[2]:
             made = mac.call("POST", path, {})
@@ -268,7 +376,9 @@ class Handler(BaseHTTPRequestHandler):
         service = self.server.app.service
         route = (method, path)
         if route == ("GET", "/api/health"):
-            health = {**service.run("health", {}), "lip_tools": {k: bool(v) for k, v in lips.tools().items()}}
+            health = {**service.run("health", {}), "lip_tools": {k: bool(v) for k, v in lips.tools().items()},
+                      "can_lip": lips.can_make() or bool(link.hub.peer.get("lips")) or bool(settings.load()["lip_server"]),
+                      "link": link.hub.status()}
             mac = self._mac()
             if mac:
                 mac.timeout = 8
@@ -284,6 +394,30 @@ class Handler(BaseHTTPRequestHandler):
                 made = self._forward(mac, method, path)
                 if made is not None:
                     return made
+        if route == ("GET", "/api/project"):
+            return studio_project()
+        if route == ("PUT", "/api/project"):
+            save_studio_project(self._json())
+            return {}
+        if route == ("POST", "/api/plan"):
+            body = self._json()
+            text = str(body.get("script", ""))
+            options = {k: v for k, v in body.get("settings", {}).items() if k in script.DEFAULTS}
+            return {"segments": script.plan(text, body.get("tone", "normal"), options, pronunciations()),
+                    "issues": script.parse(text)[1]}
+        if route == ("POST", "/api/export"):
+            return export(service, self._json())
+        if route == ("POST", "/api/save"):
+            body = self._json()
+            kept = outputs.keep("Audio", stored(body["file"]), body.get("name", "line"))
+            link.hub.emit("files")
+            return {"path": str(kept)}
+        if route == ("POST", "/api/open-folder"):
+            if self.client_address[0] != "127.0.0.1" or os.name != "nt":
+                raise Refused(403, "Only the computer running VoiceSynth can open its folders.")
+            outputs.root().mkdir(parents=True, exist_ok=True)
+            os.startfile(outputs.root())
+            return {}
         if route == ("POST", "/api/lip-server"):
             return register_lip_server(self._json())
         if route == ("GET", "/api/voices"):
@@ -315,8 +449,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("POST", "/api/transcribe"):
             return service.run("transcribe", {"path": str(file_of(self._json()["file"]))})
         if route == ("GET", "/api/libraries"):
-            return {"libraries": [{"id": i, "name": Path(r).name or r}
-                                  for i, r in enumerate(settings.load()["libraries"])]}
+            theirs = link.hub.peer.get("name", "")
+            return {"libraries": [{"id": i, "name": library.label(r) + (f" (on {theirs})" if library.is_peer(r) else "")}
+                                  for i, r in enumerate(library.roots())]}
         if route == ("GET", "/api/library"):
             return library.search(library_root(query.get("library", 0)), query.get("q", ""),
                                   query.get("voice_type", ""), int(query.get("offset", 0)),
@@ -350,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
         Path(made["path"]).unlink(missing_ok=True)
         if body.get("check") and service.run("health", {})["whisper"]:
             result["heard"] = service.run("transcribe", {"path": str(stored(result["file"]))})["text"]
-        return result
+        return checked(result, body["text"])
 
 
 def main(argv=None):
@@ -361,6 +496,9 @@ def main(argv=None):
     from .__main__ import Service
 
     server = Server(Service(), port=args.port, network=args.network)
+    saved = settings.load()
+    if saved["remote_url"] and saved["remote_token"]:
+        link.hub.connect(saved["remote_url"], saved["remote_token"])
     for url in server.urls():
         print(url)
     print(f"Access token: {server.token}", flush=True)

@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import library, lips, paths, settings
+from . import library, link, lips, outputs, paths, settings
 from .client import Client
 
 LAUNCHER = Path(__file__).resolve().parent / "web" / "launcher.html"
@@ -37,6 +37,7 @@ class Launcher:
     def state(self) -> dict:
         s = settings.load()
         return {"tools": lips.tools(), "libraries": s["libraries"], "remote": s["remote_url"],
+                "output": str(outputs.root()), "link": link.hub.status(),
                 "remote_token": s["remote_token"], "sharing": self._sharing()}
 
     def _sharing(self) -> dict:
@@ -99,6 +100,7 @@ class Launcher:
         except (RuntimeError, ValueError, OSError) as error:
             return None, str(error)
         settings.save(remote_url=url, remote_token=token)
+        link.hub.connect(url, token)  # stays open, and dials again if it drops
         return client, ""
 
     def connect(self, url: str, token: str) -> dict:
@@ -122,6 +124,7 @@ class Launcher:
         return {**self.state(), "paired": True}
 
     def forget(self) -> dict:
+        link.hub.disconnect()
         settings.save(remote_url="", remote_token="")
         return self.state()
 
@@ -136,6 +139,7 @@ class Launcher:
         chosen = self._dialog(folder=TOOLS[key] is None, types=TOOLS[key])
         if chosen:
             settings.save(**{key: chosen})
+            link.hub.emit("libraries")
         return self.state()
 
     def add_library(self) -> dict:
@@ -144,6 +148,7 @@ class Launcher:
             library.scan(folder, refresh=True)
             roots = settings.load()["libraries"]
             settings.save(libraries=roots if folder in roots else roots + [folder])
+            link.hub.emit("libraries")
         return self.state()
 
     def add_game_voices(self) -> dict:
@@ -154,10 +159,24 @@ class Launcher:
             return {**self.state(), "error": "No voice archives were found. Choose the Fallout 4 folder first."}
         roots = settings.load()["libraries"]
         settings.save(libraries=roots + [f for f in found if f not in roots])
+        link.hub.emit("libraries")
         return self.state()
 
     def remove_library(self, folder: str) -> dict:
         settings.save(libraries=[r for r in settings.load()["libraries"] if r != folder])
+        link.hub.emit("libraries")
+        return self.state()
+
+    def choose_output(self) -> dict:
+        chosen = self._dialog(folder=True)
+        if chosen:
+            settings.save(output_dir=chosen)
+            link.hub.emit("libraries")
+        return self.state()
+
+    def open_output(self) -> dict:
+        outputs.root().mkdir(parents=True, exist_ok=True)
+        os.startfile(outputs.root())
         return self.state()
 
     def _dialog(self, folder, types=None) -> str:
@@ -205,6 +224,9 @@ def main(argv=None) -> int:
     launcher = Launcher(service, webview)
     launcher._window = webview.create_window("VoiceSynth", str(LAUNCHER), js_api=launcher,
                                              width=760, height=720, min_size=(620, 520))
+    saved = settings.load()
+    if saved["remote_url"] and saved["remote_token"]:
+        link.hub.connect(saved["remote_url"], saved["remote_token"])
     webview.start()
     return 0
 

@@ -42,8 +42,11 @@ public struct LipTools: Codable, Sendable { public var facefx, fonix, xwmaencode
 public struct ToolSettings: Codable, Sendable {
     public var libraries: [String]
     public var facefx, fonix, xwmaencode, game, lipServer, lipToken: String
+    public var output: String
+    public var shareOnStart: Bool
     public var tools: LipTools
 }
+private struct LinkStatus: Codable, Sendable { var connected: Bool; var peer: String }
 public struct LipResult: Codable, Identifiable, Sendable {
     public var name, wav: String
     public var files: [String]
@@ -67,6 +70,9 @@ private struct FolderParams: Encodable, Sendable { var folder: String }
 private struct ListParams: Encodable, Sendable { var root, query, voiceType: String; var offset, limit: Int; var refresh: Bool }
 private struct VoiceTypeParams: Encodable, Sendable { var root, voiceType: String }
 private struct FileParams: Encodable, Sendable { var root, path: String }
+private struct LocalFile: Codable, Sendable { var path: String }
+private struct SharingChoice: Encodable, Sendable { var shareOnStart, shareNetwork: Bool }
+private struct SharingChoiceParams: Encodable, Sendable { var changes: SharingChoice }
 private struct LipParams: Encodable, Sendable { var items: [LipItem]; var method, plugin, voiceType: String }
 private struct ChangeParams: Encodable, Sendable { var changes: [String: String] }
 private struct ShareParams: Encodable, Sendable { var port: Int; var network: Bool }
@@ -89,6 +95,29 @@ extension AppModel {
 
     public func gameVoiceClips(root: String, voiceType: String) async -> GameVoiceClips? {
         await ask("library_voice", VoiceTypeParams(root: root, voiceType: voiceType))
+    }
+
+    /// A file on this Mac for a library entry, copied over first if it is on the linked PC or in an archive.
+    public func libraryFile(root: String, path: String) async -> String? {
+        let file: LocalFile? = await ask("library_file", FileParams(root: root, path: path))
+        return file?.path
+    }
+
+    public func libraryName(_ root: String, output: String) -> String {
+        if root == output { return "VoiceSynth Files" }
+        let name = (root as NSString).lastPathComponent
+        guard root.hasPrefix("peer://") else { return name }
+        return "\(name) (on \(linkedPC.isEmpty ? "the linked PC" : linkedPC))"
+    }
+
+    func linkStatus() async -> String {
+        let status: LinkStatus? = await ask("link_status", Empty())
+        guard let status, status.connected else { return "" }
+        return status.peer.isEmpty ? "another computer" : status.peer
+    }
+
+    public func shareWhenOpening(_ on: Bool, network: Bool) async -> ToolSettings? {
+        await ask("set_settings", SharingChoiceParams(changes: SharingChoice(shareOnStart: on, shareNetwork: network)))
     }
 
     public func inspect(path: String) async -> Inspection? { await ask("inspect_file", PathParams(path: path)) }
