@@ -26,6 +26,8 @@ jobs:
         run: scripts\build-windows.ps1 -Ffmpeg (Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
       - name: Start the packaged app
         run: |
+          # Mark every file as downloaded, as they are once a user unzips the artifact.
+          Get-ChildItem dist\VoiceSynth -Recurse -File | ForEach-Object { Set-Content $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`nZoneId=3" }
           $p = Start-Process dist\VoiceSynth\VoiceSynth.exe -ArgumentList "--smoke-test" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content "$env:APPDATA\VoiceSynth\desktop.log" -ErrorAction SilentlyContinue; exit 1 }
       - uses: actions/upload-artifact@v4

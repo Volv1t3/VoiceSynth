@@ -8,6 +8,7 @@ another computer's page, gets none of it.
 import os
 import secrets
 import sys
+import traceback
 import urllib.parse
 from pathlib import Path
 
@@ -166,6 +167,12 @@ def smoke_test(service) -> int:
     from . import audio
 
     ok = "lip_tools" in health and b"VoiceSynth" in page and LAUNCHER.is_file() and bool(audio.ffmpeg())
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        try:  # loads .NET and pythonnet, which the window needs
+            import webview.platforms.winforms  # noqa: F401
+        except Exception:
+            traceback.print_exc()
+            ok = False
     print("smoke test", "passed" if ok else "failed")
     return 0 if ok else 1
 
